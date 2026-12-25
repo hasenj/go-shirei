@@ -1,0 +1,30 @@
+name: Test
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Run tests with coverage
+        env:
+          GOWORK: "off"
+        run: |
+          go test -count=1 -skip '^TestSnapshot' -coverprofile=coverage.out . ./widgets ./layout_tests
+          go tool cover -func=coverage.out | tail -n 1
+      - name: Cross-compile desktop & web targets (CGO_ENABLED=0)
+        env:
+          GOWORK: "off"
+          CGO_ENABLED: "0"
+        run: |
+          GOOS=linux GOARCH=amd64 go build . ./widgets ./app ./waylandbackend ./x11backend ./gpurender ./demos/workbench
+          GOOS=windows GOARCH=amd64 go build . ./widgets ./app ./win32backend ./gpurender ./demos/workbench
+          GOOS=darwin GOARCH=arm64 go build . ./widgets ./app ./cocoabackend ./gpurender ./demos/workbench
+          GOOS=js GOARCH=wasm go build . ./widgets ./app ./jsbackend ./gpurender ./demos/workbench
