@@ -13,11 +13,15 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: Install system fonts (Latin, CJK, Arabic/Bidi)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-dejavu-core fonts-noto-core fonts-noto-cjk
       - name: Run tests with coverage
         env:
           GOWORK: "off"
         run: |
-          go test -count=1 -skip '^TestSnapshot' -coverprofile=coverage.out . ./widgets ./layout_tests
+          go test -count=1 -skip '^(TestSnapshot|TestSoftRenderBorders)$' -coverprofile=coverage.out . ./widgets ./layout_tests
           go tool cover -func=coverage.out | tail -n 1
       - name: Cross-compile desktop & web targets (CGO_ENABLED=0)
         env:

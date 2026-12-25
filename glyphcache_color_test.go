@@ -4,6 +4,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/go-text/typesetting/font/opentype"
 )
 
 func appleColorEmojiPath() string {
@@ -38,6 +40,18 @@ func TestColorPaintOnlySkipsCOLR(t *testing.T) {
 	path := notoColorEmojiPath()
 	if path == "" {
 		t.Skip("no Noto Color Emoji installed")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Skip(err)
+	}
+	ld, err := opentype.NewLoader(f)
+	_ = f.Close()
+	if err != nil {
+		t.Skip(err)
+	}
+	if ld.HasTable(opentype.MustNewTag("CBDT")) || ld.HasTable(opentype.MustNewTag("sbix")) || ld.HasTable(opentype.MustNewTag("EBDT")) {
+		t.Skip("installed Noto Color Emoji uses bitmap color tables (CBDT/sbix), not COLR-only")
 	}
 	UseFontFile(path)
 	var fid FontId
