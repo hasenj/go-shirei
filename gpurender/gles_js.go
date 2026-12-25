@@ -160,7 +160,7 @@ func glesFinishInit(devName string) error {
 	gl.Call("bindVertexArray", glVAO)
 	glVBO = gl.Call("createBuffer")
 	gl.Call("bindBuffer", glArrayBuffer, glVBO)
-	for i := 0; i < 4; i++ {
+	for i := 0; i < 5; i++ {
 		gl.Call("enableVertexAttribArray", i)
 		gl.Call("vertexAttribDivisor", i, 1)
 	}
@@ -299,6 +299,13 @@ func gpuSubmit(dest unsafe.Pointer, w, h int, quads []Quad, batches []Batch, upl
 				tex = im.tex
 			}
 			mode = 2
+		case texFillRadial:
+			mode = 6
+		case texGlyphRadial:
+			tex = glTexGlyph
+			mode = 7
+		case texDashCorner:
+			mode = 8
 		}
 		gl.Call("bindTexture", glTexture2D, tex)
 		gl.Call("uniform1ui", uMode, mode)
@@ -315,6 +322,7 @@ func gpuSubmit(dest unsafe.Pointer, w, h int, quads []Quad, batches []Batch, upl
 		gl.Call("vertexAttribPointer", 1, 4, glFloat, false, stride, off+16)
 		gl.Call("vertexAttribPointer", 2, 4, glFloat, false, stride, off+32)
 		gl.Call("vertexAttribPointer", 3, 4, glFloat, false, stride, off+48)
+		gl.Call("vertexAttribPointer", 4, 4, glFloat, false, stride, off+64)
 		gl.Call("drawArraysInstanced", glTriangles, 0, 6, b.Count)
 	}
 

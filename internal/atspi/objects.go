@@ -72,6 +72,10 @@ func role(n shirei.AccessNode) (uint32, string) {
 		return 29, "label"
 	case "button":
 		return 43, "push button"
+	case "link":
+		return 86, "link"
+	case "combobox":
+		return 11, "combo box"
 	case "checkbox", "switch":
 		return 7, "check box"
 	case "radio":
@@ -84,6 +88,16 @@ func role(n shirei.AccessNode) (uint32, string) {
 		return 35, "menu item"
 	case "menu":
 		return 33, "menu"
+	case "table", "grid":
+		return 54, "table"
+	case "row":
+		return 90, "table row"
+	case "tree":
+		return 65, "tree"
+	case "treeitem":
+		return 91, "tree item"
+	case "spinbutton":
+		return 52, "spin button"
 	default:
 		return 39, "panel"
 	}
@@ -103,6 +117,8 @@ func states(n shirei.AccessNode, focused bool) []uint32 {
 	set(11, n.Focusable)
 	set(12, n.KeyboardFocused && focused)
 	set(4, n.Checked)
+	set(21, n.Role == "row" || n.Role == "treeitem")
+	set(22, n.Selected)
 	set(41, n.Role == "checkbox" || n.Role == "switch" || n.Role == "radio")
 	set(14, n.Role == "slider")
 	set(7, n.Editable && !n.Disabled)

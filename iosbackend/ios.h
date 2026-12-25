@@ -33,6 +33,10 @@ void ios_syncKeyboard(int wants);
 // supportedInterfaceOrientations + geometry update.
 void ios_syncOrientation(int preferred);
 
+// Syncs the UIWindow / root safe-area backdrop color (0..1 sRGB) and status-bar
+// style (1 = dark text on light background, 0 = light text on dark background).
+void ios_syncWindowBackdrop(double r, double g, double b, int darkContentStatusBar);
+
 // 1 when a physical keyboard is attached (GCKeyboard), 0 otherwise.
 // Soft/IME keyboards do not count. Updates on connect/disconnect.
 int ios_hardwareKeyboard(void);

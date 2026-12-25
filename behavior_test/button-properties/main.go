@@ -45,7 +45,7 @@ func view() {
 			NextAccessName("save")
 			NextButtonType(ButtonPrimary)
 			NextButtonDisabled(!canSave)
-			if Button(SymPass, "Save") {
+			if Button(IcoCircleCheck, "Save") {
 				saves++
 			}
 			NextAccessName("cancel")
@@ -71,7 +71,7 @@ func view() {
 			NextAccessName("menu")
 			NextButtonType(ButtonPrimary)
 			NextButtonDisabled(!canSave)
-			MenuButton(SymMenu, "Primary menu", func() {
+			MenuButton(IcoMenu, "Primary menu", func() {
 				NextAccessName("popup_button")
 				if Button(NoIcon, "Ordinary popup button") {
 					picks++
@@ -80,7 +80,7 @@ func view() {
 			NextAccessName("compact_menu")
 			NextButtonType(ButtonDestructive)
 			NextButtonDisabled(!canSave)
-			CtrlMenuButton(SymMenu, "Compact menu", func() {
+			CtrlMenuButton(IcoMenu, "Compact menu", func() {
 				MenuItem(NoIcon, "Item")
 			})
 		})
@@ -109,7 +109,7 @@ func view() {
 			}
 			NextAccessName("styled_menu")
 			NextButtonDisabled(true)
-			MenuButtonStyled("Styled menu", ButtonAttrs{Icon: SymMenu}, DefaultButtonLook(), styledStyle, styledFocus, func() {
+			MenuButtonStyled("Styled menu", ButtonAttrs{Icon: IcoMenu}, DefaultButtonLook(), styledStyle, styledFocus, func() {
 				NextAccessName("styled_popup")
 				Button(NoIcon, "Themed popup button")
 			})

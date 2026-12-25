@@ -21,27 +21,49 @@ const defaultThumbMinHeight float32 = 24
 // defaultTrackPad is the default ScrollBarAttrs.TrackPad (zero means this).
 const defaultTrackPad float32 = 2
 
+// scrollOverflowEps ignores subpixel float32 rounding (e.g. Grow division
+// chatter) when deciding whether content overflows a scroll axis.
+const scrollOverflowEps float32 = 0.5
+
+// ScrollAxisState holds per-axis scrollbar visibility and thumb geometry in
+// track coordinates (padding and any opposite-bar corner gap already removed).
+type ScrollAxisState struct {
+	Needed         bool
+	TrackLength    float32
+	ThumbLength    float32
+	ThumbOffset    float32 // along the track: 0 = left (X) or top (Y)
+	ThumbMinLength float32 // min length used for ThumbLength
+}
+
 // ScrollBarState is a snapshot of the current container's scroll geometry and
 // activity. Call GetScrollingState inside the scrollable container, typically
 // right after ScrollOnInput (same timing as ScrollBarExt / default ScrollBars).
 //
-// Sizes (Viewport, Content, thumb metrics) come from the last committed layout
-// of this container — content built later this frame is not visible yet. Offset
-// and Wheel are live for this frame.
+// Sizes (Viewport, Available, Content, thumb metrics) come from the last
+// committed layout of this container — content built later this frame is not
+// visible yet. Offset and Wheel are live for this frame.
 type ScrollBarState struct {
-	// Needed is true when content overflows the viewport on the vertical axis.
-	// Horizontal bars compare Content[0] and Viewport[0].
-	Needed bool
+	// Per-axis bar metrics: 0 = horizontal (X), 1 = vertical (Y).
+	Axes [2]ScrollAxisState
+
+	// Legacy vertical (Axes[1]) mirrors for existing callers.
+	Needed         bool
+	TrackLength    float32
+	ThumbLength    float32
+	ThumbOffset    float32 // along the track, 0 = top
+	ThumbMinLength float32 // min length used for ThumbLength
 
 	// Offset is the live scroll offset (after ScrollOnInput / SetScrollOffset
-	// so far this frame).
+	// so far this frame), clamped to [0, MaxOffset].
 	Offset Vec2
-	// MaxOffset is max(0, Content - Viewport) per axis from last layout.
+	// MaxOffset is max(0, Content - Available) per axis from last layout.
 	MaxOffset Vec2
 
-	// Viewport and Content sizes from last layout (see package comment timing).
-	Viewport Vec2
-	Content  Vec2
+	// Viewport (outer ResolvedSize), Available (Viewport minus Padding), and
+	// Content sizes from last layout (see package comment timing).
+	Viewport  Vec2
+	Available Vec2
+	Content   Vec2
 
 	// Wheel is this frame's FrameInput.Scroll when this container is hovered
 	// (same gating as ScrollOnInput); zero otherwise so other scrollables
@@ -65,20 +87,14 @@ type ScrollBarState struct {
 	// RecentlyActive is true if IdleFor < ScrollRecentWindow (default 400ms).
 	// Useful for auto-hide chrome without one-frame flicker.
 	RecentlyActive bool
-
-	// Vertical thumb metrics in track coordinates (padding already removed
-	// from TrackLength). Valid when Needed.
-	TrackLength    float32
-	ThumbLength    float32
-	ThumbOffset    float32 // along the track, 0 = top
-	ThumbMinLength float32 // min length used for ThumbLength
 }
 
 // ScrollRecentWindow is how long RecentlyActive stays true after activity.
 // Customizers can ignore it and use IdleFor with their own threshold.
 var ScrollRecentWindow = 400 * time.Millisecond
 
-// scrollActivity is per-container hook state for GetScrollingState.
+// scrollActivity is per-container hook state for GetScrollingState and
+// per-axis scrollbar coordination (duplicate guard + auto corner gap).
 type scrollActivity struct {
 	prevOffset Vec2
 	lastActive time.Time
@@ -86,6 +102,37 @@ type scrollActivity struct {
 	cached     ScrollBarState
 	havePrev   bool
 	haveCache  bool
+
+	barBuiltFrame     [2]int64
+	barTrackW         [2]float32
+	barReservedCorner [2]bool
+	barAutoCorner     [2]bool
+	barId             [2]ContainerId
+}
+
+// resolveAxisThumbMetrics computes track length, thumb length, and thumb offset
+// along one axis in track-inner coordinates (padding and cornerGap removed).
+func resolveAxisThumbMetrics(viewportLen, availLen, contentLen, offset, cornerGap, pad, thumbMin float32) (trackExtent, trackLen, thumbLen, thumbOff, maxScroll, maxThumb float32) {
+	maxScroll = max(float32(0), contentLen-availLen)
+	clampedOff := max(float32(0), min(offset, maxScroll))
+	trackExtent = max(float32(0), viewportLen-cornerGap)
+	trackLen = float32(int(trackExtent)) - pad*2
+	if trackLen <= 0 {
+		return trackExtent, 0, 0, 0, maxScroll, 0
+	}
+	thumbLen = thumbMin
+	if contentLen > 0 {
+		thumbLen = trackLen * (availLen / contentLen)
+	}
+	thumbLen = max(thumbMin, thumbLen)
+	if thumbLen > trackLen {
+		thumbLen = trackLen
+	}
+	maxThumb = max(float32(0), trackLen-thumbLen)
+	if maxScroll > 0 && maxThumb > 0 {
+		thumbOff = maxThumb * (clampedOff / maxScroll)
+	}
+	return trackExtent, trackLen, thumbLen, thumbOff, maxScroll, maxThumb
 }
 
 // GetScrollingState returns scroll geometry and activity for the current
@@ -122,33 +169,44 @@ func GetScrollingState() ScrollBarState {
 	}
 
 	viewport := rd.ResolvedSize
+	padSize := PadSize(rd.Padding)
+	avail := Vec2{
+		max(float32(0), viewport[0]-padSize[0]),
+		max(float32(0), viewport[1]-padSize[1]),
+	}
 	content := rd.ContentSize
 	maxOff := Vec2{
-		max(float32(0), content[0]-viewport[0]),
-		max(float32(0), content[1]-viewport[1]),
+		max(float32(0), content[0]-avail[0]),
+		max(float32(0), content[1]-avail[1]),
 	}
 	// Live offset may exceed max until layout reclamps; report clamped for metrics.
-	offY := max(float32(0), min(live[1], maxOff[1]))
-	offX := max(float32(0), min(live[0], maxOff[0]))
+	clampedOff := Vec2{
+		max(float32(0), min(live[0], maxOff[0])),
+		max(float32(0), min(live[1], maxOff[1])),
+	}
 
-	trackPad := defaultTrackPad // matches default ScrollBarAttrs.TrackPad
-	trackLen := viewport[1] - trackPad*3
-	if trackLen < 1 {
-		trackLen = max(float32(0), viewport[1])
+	needed := [2]bool{
+		maxOff[0] > scrollOverflowEps && avail[0] > 0 && viewport[0] > 0,
+		maxOff[1] > scrollOverflowEps && avail[1] > 0 && viewport[1] > 0,
 	}
-	thumbMin := defaultThumbMinHeight
-	thumbLen := thumbMin
-	if content[1] > 0 && trackLen > 0 {
-		thumbLen = trackLen * (viewport[1] / content[1])
+	var cornerGap float32
+	if needed[0] && needed[1] {
+		cornerGap = SCROLLBAR_WIDTH
 	}
-	thumbLen = max(thumbMin, thumbLen)
-	if thumbLen > trackLen && trackLen > 0 {
-		thumbLen = trackLen
-	}
-	maxThumb := max(float32(0), trackLen-thumbLen)
-	var thumbOff float32
-	if maxOff[1] > 0 && maxThumb > 0 {
-		thumbOff = maxThumb * (offY / maxOff[1])
+
+	var axes [2]ScrollAxisState
+	for axis := range 2 {
+		_, trackLen, thumbLen, thumbOff, _, _ := resolveAxisThumbMetrics(
+			viewport[axis], avail[axis], content[axis], clampedOff[axis],
+			cornerGap, defaultTrackPad, defaultThumbMinHeight,
+		)
+		axes[axis] = ScrollAxisState{
+			Needed:         needed[axis],
+			TrackLength:    trackLen,
+			ThumbLength:    thumbLen,
+			ThumbOffset:    thumbOff,
+			ThumbMinLength: defaultThumbMinHeight,
+		}
 	}
 
 	var idle time.Duration
@@ -159,10 +217,16 @@ func GetScrollingState() ScrollBarState {
 	}
 
 	st := ScrollBarState{
-		Needed:          content[1] > viewport[1] && viewport[1] > 0,
-		Offset:          Vec2{offX, offY},
+		Axes:            axes,
+		Needed:          axes[1].Needed,
+		TrackLength:     axes[1].TrackLength,
+		ThumbLength:     axes[1].ThumbLength,
+		ThumbOffset:     axes[1].ThumbOffset,
+		ThumbMinLength:  axes[1].ThumbMinLength,
+		Offset:          clampedOff,
 		MaxOffset:       maxOff,
 		Viewport:        viewport,
+		Available:       avail,
 		Content:         content,
 		Wheel:           wheel,
 		OffsetDelta:     offsetDelta,
@@ -171,10 +235,6 @@ func GetScrollingState() ScrollBarState {
 		IdleFor:         idle,
 		ActiveThisFrame: active,
 		RecentlyActive:  recent || active,
-		TrackLength:     trackLen,
-		ThumbLength:     thumbLen,
-		ThumbOffset:     thumbOff,
-		ThumbMinLength:  thumbMin,
 	}
 
 	h.prevOffset = live
@@ -200,8 +260,13 @@ func markScrollActivity() {
 // ScrollBarAttrs configures ScrollBarExt: track chrome and optional custom thumb.
 // Interaction (track click, thumb drag) stays inside ScrollBarExt.
 type ScrollBarAttrs struct {
-	// Horizontal selects the x axis; the default is a vertical bar.
+	// Horizontal selects the x axis when Both is false; the default is a vertical bar.
 	Horizontal bool
+	// Both draws both vertical and horizontal bars as needed with an automatic corner gap.
+	Both bool
+	// CornerGap reserves space at the far end of the track:
+	// 0 = auto when a perpendicular bar is present; >0 = explicit reserve; <0 = none.
+	CornerGap float32
 
 	// Accent is reserved for custom Thumb painters that want a brand color.
 	// The package default modern thumb ignores it (neutral gray only).
@@ -229,19 +294,19 @@ type ScrollBarsAttrs struct {
 	Accent Vec4 // zero value: use the package-level Accent
 }
 
-// ScrollBarFn draws a floating vertical scrollbar for the current container
-// (call after ScrollOnInput). Returns the track id, or nil when no bar is needed.
-// Same contract as ScrollBars / ScrollBarExt.
+// ScrollBarFn draws floating scrollbars for the current container (call after
+// ScrollOnInput). Returns the vertical track id if drawn, else the horizontal
+// track id if drawn, else nil. Same contract as ScrollBars / ScrollBarExt.
 type ScrollBarFn func() ContainerId
 
-// DefaultScrollBarStyle is the built-in modern overlay scrollbar: transparent
-// track, thin rounded neutral-gray thumb (darker on hover/drag). Use this when
-// you need the package look even if DefaultScrollBar was overridden (e.g. a
-// gallery panel next to custom skins). ScrollBars() uses DefaultScrollBar
-// instead.
+// DefaultScrollBarStyle is the built-in modern overlay 2D scrollbar: transparent
+// tracks, thin rounded neutral-gray thumbs (darker on hover/drag) on any
+// overflowing axis with automatic corner-gap reservation. Use this when you need
+// the package look even if DefaultScrollBar was overridden. ScrollBars() uses
+// DefaultScrollBar instead.
 func DefaultScrollBarStyle() ContainerId {
 	// TrackBG zero = transparent. Thumb nil → modern paint in ScrollBarExt.
-	return ScrollBarExt(ScrollBarAttrs{})
+	return ScrollBarExt(ScrollBarAttrs{Both: true})
 }
 
 // DefaultScrollBar is the app-wide scrollbar drawer used by ScrollBars() and by
@@ -267,9 +332,9 @@ func SetDefaultScrollBar(fn ScrollBarFn) {
 	DefaultScrollBar = fn
 }
 
-// ScrollBars draws the app default floating vertical scrollbar over the
-// current container when content overflows (see DefaultScrollBar). Call inside
-// a scrolling container after ScrollOnInput.
+// ScrollBars draws the app default floating scrollbars (vertical and horizontal
+// as needed) over the current container when content overflows (see
+// DefaultScrollBar). Call inside a scrolling container after ScrollOnInput.
 func ScrollBars() ContainerId {
 	fn := DefaultScrollBar
 	if fn == nil {
@@ -278,10 +343,16 @@ func ScrollBars() ContainerId {
 	return fn()
 }
 
+// ScrollBarsStyled draws floating vertical and horizontal scrollbars as needed
+// using literal supplied colors, with automatic corner-gap reservation.
+func ScrollBarsStyled(style ScrollBarStyle) ContainerId {
+	return ScrollBarStyled(ScrollBarAttrs{Both: true}, style)
+}
+
 // ScrollBarsExt is the legacy accent-only entry point (always package default
 // chrome, not DefaultScrollBar). Prefer ScrollBarExt or SetDefaultScrollBar.
 func ScrollBarsExt(attrs ScrollBarsAttrs) ContainerId {
-	return ScrollBarExt(ScrollBarAttrs{Accent: attrs.Accent})
+	return ScrollBarExt(ScrollBarAttrs{Both: true, Accent: attrs.Accent})
 }
 
 // ScrollBarExt draws a floating scrollbar for the current container.
@@ -300,14 +371,112 @@ func ScrollBarExt(attrs ScrollBarAttrs) ContainerId {
 // TrackBG and Accent do not alter the supplied style.
 func ScrollBarStyled(attrs ScrollBarAttrs, style ScrollBarStyle) ContainerId {
 	st := GetScrollingState()
+	if attrs.Both {
+		needY := st.Axes[1].Needed
+		needX := st.Axes[0].Needed
+		if !needY && !needX {
+			Void()
+			return nil
+		}
+		trackW := attrs.TrackWidth
+		if trackW <= 0 {
+			trackW = SCROLLBAR_WIDTH
+		}
+		cornerGap := attrs.CornerGap
+		if cornerGap < 0 {
+			cornerGap = 0
+		} else if cornerGap == 0 && needY && needX {
+			cornerGap = trackW
+		}
+		var yId, xId ContainerId
+		if needY {
+			yId = scrollBarAxisOnCurrent(1, st, cornerGap, attrs.CornerGap == 0, attrs, style)
+		}
+		if needX {
+			xId = scrollBarAxisOnCurrent(0, st, cornerGap, attrs.CornerGap == 0, attrs, style)
+		}
+		if yId != nil {
+			return yId
+		}
+		return xId
+	}
+
 	axis, cross := 1, 0
 	if attrs.Horizontal {
 		axis, cross = 0, 1
 	}
-	if st.Content[axis] <= st.Viewport[axis] || st.Viewport[axis] <= 0 {
+	if !st.Axes[axis].Needed {
 		Void()
 		return nil
 	}
+
+	h := Use[scrollActivity]("scroll-activity")
+	fn := GetFrameNumber()
+	if h.barBuiltFrame[axis] == fn {
+		return h.barId[axis]
+	}
+
+	cornerGap := attrs.CornerGap
+	if cornerGap < 0 {
+		cornerGap = 0
+	} else if cornerGap == 0 {
+		if st.Axes[cross].Needed && h.barBuiltFrame[cross] > 0 &&
+			(h.barBuiltFrame[cross] == fn || h.barBuiltFrame[cross] == fn-1) {
+			cornerGap = h.barTrackW[cross]
+			if cornerGap <= 0 {
+				cornerGap = SCROLLBAR_WIDTH
+			}
+		}
+	}
+
+	trackId := scrollBarAxisOnCurrent(axis, st, cornerGap, attrs.CornerGap == 0, attrs, style)
+	if h.barBuiltFrame[cross] == fn && h.barAutoCorner[cross] && !h.barReservedCorner[cross] {
+		RequestStabilize()
+	}
+	return trackId
+}
+
+func scrollBarAxisOnCurrent(axis int, st ScrollBarState, cornerGap float32, autoCorner bool, attrs ScrollBarAttrs, style ScrollBarStyle) ContainerId {
+	h := Use[scrollActivity]("scroll-activity")
+	fn := GetFrameNumber()
+	if h.barBuiltFrame[axis] == fn {
+		return h.barId[axis]
+	}
+
+	trackW := attrs.TrackWidth
+	if trackW <= 0 {
+		trackW = SCROLLBAR_WIDTH
+	}
+
+	offsetChangeTo := GetScrollOffset()
+	trackId, changed := drawScrollBarAxis(
+		axis,
+		st.Viewport,
+		st.Available[axis],
+		st.Content[axis],
+		cornerGap,
+		&offsetChangeTo[axis],
+		attrs,
+		style,
+	)
+	if changed {
+		SetScrollOffset(offsetChangeTo)
+		markScrollActivity()
+	}
+
+	h.barBuiltFrame[axis] = fn
+	h.barTrackW[axis] = trackW
+	h.barReservedCorner[axis] = cornerGap > 0
+	h.barAutoCorner[axis] = autoCorner
+	h.barId[axis] = trackId
+	return trackId
+}
+
+// drawScrollBarAxis paints one floating scrollbar axis (0 = X, 1 = Y) on the
+// current container and updates *offset when the user clicks the track or drags
+// the thumb. Shared by ScrollBarStyled and widgets driving explicit offsets.
+func drawScrollBarAxis(axis int, viewport Vec2, availLen, contentLen, cornerGap float32, offset *f32, attrs ScrollBarAttrs, style ScrollBarStyle) (trackId ContainerId, changed bool) {
+	cross := 1 - axis
 	trackW := attrs.TrackWidth
 	if trackW <= 0 {
 		trackW = SCROLLBAR_WIDTH
@@ -321,51 +490,27 @@ func ScrollBarStyled(attrs ScrollBarAttrs, style ScrollBarStyle) ContainerId {
 		thumbMin = defaultThumbMinHeight
 	}
 
-	trackBG := style.Track
-
-	// Recompute thumb with caller min height (state used default min).
-	viewportLength := st.Viewport[axis]
-	contentLength := st.Content[axis]
-	trackLen := viewportLength - pad*3
-	if trackLen < 1 {
-		trackLen = max(float32(0), viewportLength)
-	}
-	thumbLength := thumbMin
-	if contentLength > 0 && trackLen > 0 {
-		thumbLength = trackLen * (viewportLength / contentLength)
-	}
-	thumbLength = max(thumbMin, thumbLength)
-	if thumbLength > trackLen && trackLen > 0 {
-		thumbLength = trackLen
-	}
-	maxScroll := st.MaxOffset[axis]
-	maxThumb := max(float32(0), trackLen-thumbLength)
-	scrollOffset := st.Offset[axis]
-	var thumbOffset float32
-	if maxScroll > 0 && maxThumb > 0 {
-		thumbOffset = maxThumb * (scrollOffset / maxScroll)
-	}
-
-	var scrollbarChange bool
-	offsetChangeTo := GetScrollOffset()
-	var trackId ContainerId
+	trackExtent, _, thumbLength, thumbOffset, maxScroll, maxThumb := resolveAxisThumbMetrics(
+		viewport[axis], availLen, contentLen, *offset, cornerGap, pad, thumbMin,
+	)
 
 	// Track + thumb always NoAnimate: scroll chrome snaps with the offset
 	// (easing the bar against wheel/drag feels laggy).
 	var trackOrigin, trackSize Vec2
-	trackOrigin[cross] = st.Viewport[cross] - trackW
-	trackSize[axis], trackSize[cross] = float32(int(viewportLength)), trackW
+	trackOrigin[cross] = max(float32(0), viewport[cross]-trackW)
+	trackSize[axis], trackSize[cross] = float32(int(trackExtent)), trackW
 	trackFns := []AttrsFn{
 		NoAnimate,
 		FloatVec(trackOrigin),
 		InFront,
 		Pad(pad),
 		FixSizeVec(trackSize),
-		BackgroundVec(trackBG),
+		BackgroundVec(style.Track),
+		Cursor(CursorDefault),
 	}
 
 	trackKey := "scroll-bar-track"
-	if attrs.Horizontal {
+	if axis == 0 {
 		trackKey = "scroll-bar-track-x"
 		trackFns = append(trackFns, Row)
 	}
@@ -373,17 +518,16 @@ func ScrollBarStyled(attrs ScrollBarAttrs, style ScrollBarStyle) ContainerId {
 		trackId = CurrentId()
 		desiredThumb := thumbOffset
 
-		if IsClicked() {
+		if IsHoveredDirectly() && IsClicked() {
 			// Jump the thumb so its center meets the click.
 			local := Vec2Sub(GetInputState().MousePoint, GetScreenRect().Origin)
-			desiredThumb = local[axis] - (thumbLength / 2)
-			scrollbarChange = true
-			markScrollActivity()
+			desiredThumb = (local[axis] - pad) - (thumbLength / 2)
+			changed = true
 		}
 
 		var spacer Vec2
 		spacer[axis] = float32(int(thumbOffset))
-		Element(Attrs(FixSizeVec(spacer)))
+		Element(Attrs(FixSizeVec(spacer), ClickThrough))
 
 		thumbThickness := trackW - pad*2
 		if thumbThickness < 1 {
@@ -396,9 +540,8 @@ func ScrollBarStyled(attrs ScrollBarAttrs, style ScrollBarStyle) ContainerId {
 			PressAction()
 			dragging := IsActive()
 			if dragging {
-				scrollbarChange = true
+				changed = true
 				desiredThumb = thumbOffset + GetFrameInput().Motion[axis]
-				markScrollActivity()
 			}
 			if attrs.Thumb != nil {
 				attrs.Thumb(sz)
@@ -424,19 +567,14 @@ func ScrollBarStyled(attrs ScrollBarAttrs, style ScrollBarStyle) ContainerId {
 			}
 		})
 
-		if scrollbarChange {
-			if maxThumb > 0 {
-				y := maxScroll * (desiredThumb / maxThumb)
-				y = max(float32(0), min(y, maxScroll))
-				offsetChangeTo[axis] = y
-			}
+		if changed && maxThumb > 0 {
+			v := maxScroll * (desiredThumb / maxThumb)
+			v = max(float32(0), min(v, maxScroll))
+			*offset = v
 		}
 	})
 
-	if scrollbarChange {
-		SetScrollOffset(offsetChangeTo)
-	}
-	return trackId
+	return trackId, changed
 }
 
 // StringHeadersEqual reports whether a and b are the same string by identity —
@@ -452,7 +590,31 @@ func StringHeadersEqual(a, b string) bool {
 // opens a different file — not when content merely finishes loading.
 const LargeTextListKey = "large-text-list"
 
-// LargeText renders a large read-only text blob in a scrolling viewport.
+// LargeTextAttrs configures LargeTextExt / LargeTextStyledExt.
+type LargeTextAttrs struct {
+	NoSelect bool // false (default) enables LineSelection + CursorText + Copy/SelectAll
+}
+
+// LargeTextStyle supplies literal scrollbar, selection, and focus-ring paint
+// for LargeTextStyledExt. Zero values are transparent; *Styled variants never
+// read CurrentColorScheme.
+type LargeTextStyle struct {
+	ScrollBar ScrollBarStyle
+	Selection Vec4
+	FocusRing Vec4
+}
+
+// LargeTextStyleForScheme derives LargeText colors from s.
+func LargeTextStyleForScheme(s ColorScheme) LargeTextStyle {
+	return LargeTextStyle{
+		ScrollBar: s.ScrollBar,
+		Selection: s.TextInput.Selection,
+		FocusRing: s.FocusRing,
+	}
+}
+
+// LargeText renders a large read-only text blob in a scrolling viewport with
+// multi-line drag, word/line selection, and clipboard copy enabled by default.
 // Lines are addressed as offsets into the source string (not a []string of
 // per-line headers), so only visible rows allocate string views. The full
 // newline scan runs in the background; the first ~500 lines are available
@@ -464,27 +626,44 @@ const LargeTextListKey = "large-text-list"
 // tip→full update; reset it yourself on explicit open via
 // VirtualListView_ScrollToIndex(LargeTextListKey, 0).
 func LargeText(text string, styleFn ...TextStyleFn) {
-	largeText(text, ScrollBars, styleFn...)
+	LargeTextExt(text, LargeTextAttrs{}, styleFn...)
+}
+
+// LargeTextExt renders a themed large read-only text blob with explicit attrs
+// (e.g. NoSelect to opt out of text selection).
+func LargeTextExt(text string, attrs LargeTextAttrs, styleFn ...TextStyleFn) {
+	largeText(text, attrs, LargeTextStyleForScheme(CurrentColorScheme), ScrollBars, styleFn...)
 }
 
 // LargeTextStyled supplies scrollbar paint; text colors inherit or use styleFn.
 func LargeTextStyled(text string, scrollStyle ScrollBarStyle, styleFn ...TextStyleFn) {
-	largeText(text, scrollBarWithStyle(scrollStyle), styleFn...)
+	LargeTextStyledExt(text, LargeTextAttrs{}, LargeTextStyle{
+		ScrollBar: scrollStyle,
+		Selection: SelectionColor,
+	}, styleFn...)
 }
 
-func largeText(text string, scrollBar ScrollBarFn, styleFn ...TextStyleFn) {
+// LargeTextStyledExt supplies literal scrollbar, selection, and focus-ring
+// colors (never reads CurrentColorScheme).
+func LargeTextStyledExt(text string, attrs LargeTextAttrs, style LargeTextStyle, styleFn ...TextStyleFn) {
+	largeText(text, attrs, style, scrollBarWithStyle(style.ScrollBar), styleFn...)
+}
+
+func largeText(text string, attrs LargeTextAttrs, style LargeTextStyle, scrollBar ScrollBarFn, styleFn ...TextStyleFn) {
 	Container(Attrs(Viewport, NoAnimate), func() {
 		type _LargeText struct {
 			gen     atomic.Uint64 // bumped on each new text; stale scanners bail
 			text    string
 			starts  []int // byte offset of each line start in text
 			lastEnd int   // exclusive end of last tip line; -1 → len(text)
+			sel     LineSelection
 		}
 
 		data := Use[_LargeText]("large-text")
 
 		if !StringHeadersEqual(data.text, text) {
 			data.text = text
+			data.sel.Clear()
 			gen := data.gen.Add(1)
 			data.starts, data.lastEnd = scanLineStarts(text, 500)
 			RequestNextFrame()
@@ -502,8 +681,12 @@ func largeText(text string, scrollBar ScrollBarFn, styleFn ...TextStyleFn) {
 			}(text, gen)
 		}
 
-		var vpad = TextStyle().FontSize / 4
+		textStyle := TextStyle(styleFn...)
+		vpad := textStyle.FontSize / 4
 		n := len(data.starts)
+		lineText := func(idx int) string {
+			return lineAt(data.text, data.starts, data.lastEnd, idx)
+		}
 
 		type LineNo int
 
@@ -512,16 +695,23 @@ func largeText(text string, scrollBar ScrollBarFn, styleFn ...TextStyleFn) {
 		}
 
 		itemView := func(idx int, width f32) {
-			line := lineAt(data.text, data.starts, data.lastEnd, idx)
-			// Keep the vlist width as an explicit max on the row host so Text
-			// inherits it via cascade (and soft-wraps to that budget).
-			Container(Attrs(Pad2(vpad, 0), Expand, MaxWidth(width)), func() {
-				Label(line, styleFn...)
+			shaped := ShapeTextMax(lineText(idx), textStyle, width)
+			if attrs.NoSelect {
+				Container(Attrs(Pad2(vpad, 0), Expand, MaxWidth(width)), func() {
+					ShapedTextLayoutStyled(shaped, textStyle, 0, 0, Vec4{})
+				})
+				return
+			}
+			Container(Attrs(Pad2(vpad, 0), Expand, MaxWidth(width), Cursor(CursorText)), func() {
+				if IsHovered() {
+					data.sel.Hit(idx, shaped)
+				}
+				drawLineSelectionRow(idx, shaped, &data.sel, textStyle, vpad, style.Selection)
 			})
 		}
 
 		itemHeight := func(idx int, width f32) f32 {
-			shaped := ShapeTextMax(lineAt(data.text, data.starts, data.lastEnd, idx), TextStyle(styleFn...), width)
+			shaped := ShapeTextMax(lineText(idx), textStyle, width)
 			var height f32
 			for _, shapedLine := range shaped.Lines {
 				height += shapedLine.Height
@@ -529,7 +719,24 @@ func largeText(text string, scrollBar ScrollBarFn, styleFn ...TextStyleFn) {
 			return height + (vpad * 2)
 		}
 
-		virtualListView(LargeTextListKey, VirtualListAttrs{ItemCount: n, ItemKey: itemKey, ItemHeight: itemHeight, ItemView: itemView}, scrollBar)
+		hooks := vlistHooks{focusRing: style.FocusRing}
+		if !attrs.NoSelect {
+			hooks.onViewport = func() {
+				ProcessAccessAction(AccessFocus, false)
+				scrollAct := Use[scrollActivity]("scroll-activity")
+				onScrollBar := (scrollAct.barId[0] != nil && IdIsHovered(scrollAct.barId[0])) ||
+					(scrollAct.barId[1] != nil && IdIsHovered(scrollAct.barId[1]))
+				LineSelectionFrameFocused(&data.sel, IsHovered() && !onScrollBar, HasFocus(), n, lineText)
+			}
+		}
+
+		virtualListViewWithHooks(LargeTextListKey, VirtualListAttrs{
+			ItemCount:      n,
+			ItemKey:        itemKey,
+			ItemHeight:     itemHeight,
+			ItemView:       itemView,
+			KeyboardScroll: true,
+		}, scrollBar, hooks)
 	})
 }
 
@@ -635,11 +842,20 @@ type VirtualListAttrs struct {
 	// Also used for auto-height when ItemHeight is nil.
 	ItemView ItemViewFn
 
+	// ContentWidth, when > 0, sets the minimum horizontal width of each row
+	// slot (enabling 2D horizontal scrolling when ContentWidth > viewport width).
+	// Zero preserves the default (viewport width minus SCROLLBAR_WIDTH).
+	ContentWidth f32
+
 	// OutScrollOffset, if non-nil, is written at the end of this call with the
 	// settled vertical scroll offset (after clamps and any ScrollTo/
 	// ScrollToEnd/ScrollIntoView applied this frame). Read-only from the
 	// caller's perspective — the list never reads it back.
 	OutScrollOffset *f32
+
+	// OutScrollOffsetX, if non-nil, is written at the end of this call with the
+	// settled horizontal scroll offset (same timing as OutScrollOffset).
+	OutScrollOffsetX *f32
 
 	// OutMaxScrollOffset, if non-nil, is written at the end of this call with
 	// the settled maximum scroll offset (content height − viewport). Same
@@ -662,6 +878,12 @@ type VirtualListAttrs struct {
 	// estimates the scrollbar range (region-skewed heights).
 	AvgSampleTop    int
 	AvgSampleBottom int
+
+	// KeyboardScroll makes the list viewport Focusable and enables Up/Down/
+	// PageUp/PageDown/Home/End (and horizontal Left/Right when ContentWidth
+	// overflows) while focused. Opt-in so composite widgets (e.g. FileSelector
+	// or selection Tables) retain their own Tab order and key handling.
+	KeyboardScroll bool
 }
 
 // command wiring: one-line wrappers over shirei's PostCommand/TakeCommand
@@ -683,6 +905,83 @@ func _VirtualListTakeScrollIntoView(listKey any) (any, bool) {
 		return nil, false
 	}
 	return TakeCommand[any](vlistWidget, listKey, vlistScrollIntoView)
+}
+
+const vlistScrollIntoViewIndex = "scroll-into-view-index"
+
+// vlistToReveal is the payload for VirtualListScrollIntoViewIndex and sub-rect reveal.
+// When SubHeight == 0, the entire item [0, itemHeight] is revealed.
+type vlistToReveal struct {
+	Index     int
+	SubOffset f32
+	SubHeight f32
+}
+
+// VirtualListScrollIntoViewIndex asks the list to minimally bring the item at
+// index into view on its next render — O(1) even in large lists without
+// scanning itemKeyFn. Last request wins; unconsumed requests expire after one frame.
+func VirtualListScrollIntoViewIndex(listKey any, index int) {
+	if listKey == nil {
+		return
+	}
+	PostCommand(vlistWidget, listKey, vlistScrollIntoViewIndex, vlistToReveal{Index: index})
+}
+
+// vlistScrollIntoViewSubRect reveals [subOffset, subOffset+subHeight] inside
+// item index minimally within the viewport (used by wrapped TextEditor for
+// sub-row caret reveal inside tall wrapped paragraphs).
+func vlistScrollIntoViewSubRect(listKey any, index int, subOffset, subHeight f32) {
+	if listKey == nil {
+		return
+	}
+	PostCommand(vlistWidget, listKey, vlistScrollIntoViewIndex, vlistToReveal{
+		Index:     index,
+		SubOffset: max(f32(0), subOffset),
+		SubHeight: max(f32(0), subHeight),
+	})
+}
+
+func _VirtualListTakeScrollIntoViewIndex(listKey any) (vlistToReveal, bool) {
+	if listKey == nil {
+		return vlistToReveal{}, false
+	}
+	return TakeCommand[vlistToReveal](vlistWidget, listKey, vlistScrollIntoViewIndex)
+}
+
+const vlistScrollToX = "scroll-to-x"
+
+// VirtualListView_ScrollToX asks the list to set its horizontal scroll to
+// offset pixels (clamped) on its next render.
+func VirtualListView_ScrollToX(listKey any, offset f32) {
+	if listKey == nil {
+		return
+	}
+	PostCommand(vlistWidget, listKey, vlistScrollToX, offset)
+}
+
+func _VirtualListTakeScrollToX(listKey any) (f32, bool) {
+	if listKey == nil {
+		return 0, false
+	}
+	return TakeCommand[f32](vlistWidget, listKey, vlistScrollToX)
+}
+
+const vlistScrollByX = "scroll-by-x"
+
+// VirtualListView_ScrollByX asks the list to adjust its horizontal scroll by
+// delta pixels (clamped) on its next render.
+func VirtualListView_ScrollByX(listKey any, delta f32) {
+	if listKey == nil {
+		return
+	}
+	PostCommand(vlistWidget, listKey, vlistScrollByX, delta)
+}
+
+func _VirtualListTakeScrollByX(listKey any) (f32, bool) {
+	if listKey == nil {
+		return 0, false
+	}
+	return TakeCommand[f32](vlistWidget, listKey, vlistScrollByX)
 }
 
 const vlistScrollToEnd = "scroll-to-end"
@@ -712,9 +1011,10 @@ const vlistScrollToIndex = "scroll-to-index"
 // vlistToIndex is the payload for ScrollToIndex / ScrollToIndexAt.
 type vlistToIndex struct {
 	Index int
-	// Frac places the item's top at this fraction of the viewport height
-	// (0 = top of view, 0.5 = middle, 1 = bottom). Clamped to [0, 1].
-	Frac f32
+	// Frac places the item's top (plus SubOffset) at this fraction of the
+	// viewport height (0 = top of view, 0.5 = middle, 1 = bottom). Clamped to [0, 1].
+	Frac      f32
+	SubOffset f32
 }
 
 // VirtualListView_ScrollToIndex asks the list to put item index at the top of
@@ -734,6 +1034,19 @@ func VirtualListView_ScrollToIndexAt(listKey any, index int, viewportFrac f32) {
 		return
 	}
 	PostCommand(vlistWidget, listKey, vlistScrollToIndex, vlistToIndex{Index: index, Frac: viewportFrac})
+}
+
+// vlistScrollToIndexSubAt positions itemTop + subOffset at viewportFrac of the
+// viewport height (used by wrapped TextEditor for Find match jumping).
+func vlistScrollToIndexSubAt(listKey any, index int, subOffset, viewportFrac f32) {
+	if listKey == nil {
+		return
+	}
+	PostCommand(vlistWidget, listKey, vlistScrollToIndex, vlistToIndex{
+		Index:     index,
+		Frac:      viewportFrac,
+		SubOffset: max(f32(0), subOffset),
+	})
 }
 
 func _VirtualListTakeScrollToIndex(listKey any) (vlistToIndex, bool) {
@@ -782,7 +1095,7 @@ func VirtualListView(key any, itemCount int, itemKeyFn ItemKeyFn, itemHeightFn I
 // VirtualListViewExt is VirtualListView with the full configuration surface;
 // see VirtualListAttrs.
 func VirtualListViewExt(key any, attrs VirtualListAttrs) {
-	virtualListView(key, attrs, ScrollBars)
+	virtualListViewWithHooks(key, attrs, ScrollBars, vlistHooks{focusRing: CurrentColorScheme.FocusRing})
 }
 
 // VirtualListViewStyled supplies explicit scrollbar paint; item content owns its colors.
@@ -791,10 +1104,28 @@ func VirtualListViewStyled(key any, attrs VirtualListAttrs, style ScrollBarStyle
 }
 
 func scrollBarWithStyle(style ScrollBarStyle) ScrollBarFn {
-	return func() ContainerId { return ScrollBarStyled(ScrollBarAttrs{}, style) }
+	return func() ContainerId { return ScrollBarsStyled(style) }
+}
+
+type vlistHooks struct {
+	suppressScroll func() bool
+	onViewport     func()
+	onRow          func(index int, topY, height f32)
+	afterViewport  func(size Vec2)
+	focusRing      Vec4
 }
 
 func virtualListView(key any, attrs VirtualListAttrs, scrollBar ScrollBarFn) {
+	virtualListViewWithHooks(key, attrs, scrollBar, vlistHooks{})
+}
+
+func virtualListViewWithHooks(key any, attrs VirtualListAttrs, scrollBar ScrollBarFn, hooks vlistHooks) {
+	ContainerWithKey(key, Attrs(Viewport), func() {
+		virtualListBody(key, attrs, scrollBar, hooks)
+	})
+}
+
+func virtualListBody(key any, attrs VirtualListAttrs, scrollBar ScrollBarFn, hooks vlistHooks) {
 	// the body works in terms of these locals (also captured by the closures
 	// below); attrs just carries them in
 	itemCount := attrs.ItemCount
@@ -861,14 +1192,25 @@ func virtualListView(key any, attrs VirtualListAttrs, scrollBar ScrollBarFn) {
 		toEnd     bool
 
 		// VirtualListView_ScrollToIndex / At: pin this item; Frac is where its
-		// top sits in the viewport (0 = top edge).
+		// top (plus SubOffset) sits in the viewport (0 = top edge).
 		toIndex     int
 		toIndexFrac f32
+		toIndexSub  f32
 		hasToIndex  bool
 
 		// VirtualListView_ScrollTo: pixel offset restore (fixed-height lists).
 		toOffset    f32
 		hasToOffset bool
+
+		// VirtualListScrollIntoViewIndex: reveal item index (or sub-rect) minimally.
+		toReveal         vlistToReveal
+		hasToRevealIndex bool
+
+		// Horizontal scroll commands (ScrollToX / ScrollByX).
+		toOffsetX    f32
+		hasToOffsetX bool
+		byOffsetX    f32
+		hasByOffsetX bool
 
 		// Learned content-end floor: max of the average-height estimate and
 		// extents measured while scrolling / ScrollToEnd. Average-height
@@ -1028,8 +1370,24 @@ func virtualListView(key any, attrs VirtualListAttrs, scrollBar ScrollBarFn) {
 		}
 	}
 
-	ContainerWithKey(key, Attrs(Viewport), func() {
+	if hooks.suppressScroll == nil || !hooks.suppressScroll() {
 		ScrollOnInput()
+	}
+		if attrs.KeyboardScroll {
+			ModAttrs(Focusable)
+			scrollAct := Use[scrollActivity]("scroll-activity")
+			onScrollBar := (scrollAct.barId[0] != nil && IdIsHovered(scrollAct.barId[0])) ||
+				(scrollAct.barId[1] != nil && IdIsHovered(scrollAct.barId[1]))
+			if !onScrollBar {
+				FocusOnClick()
+			}
+			if hooks.onViewport == nil {
+				ProcessAccessAction(AccessFocus, false)
+			}
+		}
+		if hooks.onViewport != nil {
+			hooks.onViewport()
+		}
 
 		var state = Use[VirtualListState]("virtual-list-state")
 
@@ -1043,19 +1401,41 @@ func virtualListView(key any, attrs VirtualListAttrs, scrollBar ScrollBarFn) {
 			state.toEnd = true
 			state.hasToIndex = false
 			state.hasToOffset = false
+			state.hasToRevealIndex = false
 		}
 		if cmd, ok := _VirtualListTakeScrollToIndex(key); ok {
 			state.toIndex = cmd.Index
 			state.toIndexFrac = cmd.Frac
+			state.toIndexSub = cmd.SubOffset
 			state.hasToIndex = true
 			state.toEnd = false
 			state.hasToOffset = false
+			state.hasToRevealIndex = false
 		}
 		if off, ok := _VirtualListTakeScrollTo(key); ok {
 			state.toOffset = off
 			state.hasToOffset = true
 			state.toEnd = false
 			state.hasToIndex = false
+			state.hasToRevealIndex = false
+		}
+		if rev, ok := _VirtualListTakeScrollIntoViewIndex(key); ok {
+			state.toReveal = rev
+			state.hasToRevealIndex = true
+		}
+		if offX, ok := _VirtualListTakeScrollToX(key); ok {
+			state.toOffsetX = offX
+			state.hasToOffsetX = true
+			state.hasByOffsetX = false
+			state.byOffsetX = 0
+		}
+		if dx, ok := _VirtualListTakeScrollByX(key); ok {
+			if state.hasToOffsetX {
+				state.toOffsetX += dx
+			} else {
+				state.byOffsetX += dx
+				state.hasByOffsetX = true
+			}
 		}
 		// ScrollToEnd is applied after width is known (needs a real tail measure).
 		if state.toEnd {
@@ -1074,20 +1454,59 @@ func virtualListView(key any, attrs VirtualListAttrs, scrollBar ScrollBarFn) {
 		if state.hasToOffset && GetRenderData().ContentSize[1] == 0 && itemCount > 0 {
 			RequestNextFrame()
 		}
+		if state.hasToRevealIndex && GetRenderData().ContentSize[1] == 0 && itemCount > 0 {
+			RequestNextFrame()
+		}
 
-		// after the restore, so the thumb draws from this frame's offset
+		size := GetResolvedSize()
+		usableW := max(0, size[0]-SCROLLBAR_WIDTH)
+		rowW := usableW
+		if attrs.ContentWidth > 0 {
+			rowW = max(usableW, attrs.ContentWidth)
+		}
+		maxScrollX := max(f32(0), rowW-size[0])
+		if size[0] > 0 && (state.hasToOffsetX || state.hasByOffsetX) {
+			cur := GetScrollOffset()
+			nextX := cur[0]
+			if state.hasToOffsetX {
+				nextX = state.toOffsetX
+				state.hasToOffsetX = false
+			}
+			if state.hasByOffsetX {
+				nextX += state.byOffsetX
+				state.byOffsetX = 0
+				state.hasByOffsetX = false
+			}
+			nextX = max(f32(0), min(nextX, maxScrollX))
+			if nextX != cur[0] {
+				cur[0] = nextX
+				SetScrollOffset(cur)
+				RequestNextFrame()
+			}
+		}
+
+		// after horizontal restores, so the thumb draws from this frame's offset
 		scrollBar()
 
 		var widthChanged bool
 
 		scroll := GetScrollOffset()
-		size := GetResolvedSize()
+		if size[0] > 0 {
+			clampedX := max(f32(0), min(scroll[0], maxScrollX))
+			if clampedX != scroll[0] {
+				scroll[0] = clampedX
+				SetScrollOffset(scroll)
+			}
+		}
 
-		width := max(0, size[0]-SCROLLBAR_WIDTH)
-		if width <= 0 {
+		width := rowW
+		if usableW <= 0 {
 			// we can't do anything until width is known
 			if attrs.OutScrollOffset != nil {
-				*attrs.OutScrollOffset = GetScrollOffset()[1]
+				*attrs.OutScrollOffset = scroll[1]
+			}
+			if attrs.OutScrollOffsetX != nil {
+				*attrs.OutScrollOffsetX = scroll[0]
 			}
 			if attrs.OutMaxScrollOffset != nil {
 				*attrs.OutMaxScrollOffset = 0
@@ -1101,6 +1520,13 @@ func virtualListView(key any, attrs VirtualListAttrs, scrollBar ScrollBarFn) {
 			RequestNextFrame()
 			return
 		}
+
+		horizOverflow := rowW > size[0]+scrollOverflowEps && size[0] > 0
+		var bottomGutter f32
+		if itemCount > 0 && horizOverflow {
+			bottomGutter = SCROLLBAR_WIDTH
+		}
+		effectiveViewH := max(f32(1), size[1]-bottomGutter)
 
 		// compute average height
 		avgHeight := computeAverageHeight(width)
@@ -1128,16 +1554,79 @@ func virtualListView(key any, attrs VirtualListAttrs, scrollBar ScrollBarFn) {
 		// offsets (e.g. thumb dragged past the top before ScrollBars clamped):
 		// renderedHeight = -(scroll - spaceBefore) would otherwise start huge
 		// and the visible-row loop would stop after one item.
-		maxScroll := max(0, state.TotalHeight-size[1])
+		maxScroll := max(0, state.TotalHeight+bottomGutter-size[1])
 		if scroll[1] < 0 || scroll[1] > maxScroll {
 			scroll[1] = max(f32(0), min(scroll[1], maxScroll))
-			SetScrollOffset(Vec2{0, scroll[1]})
+			SetScrollOffset(Vec2{scroll[0], scroll[1]})
 		}
 		if state.ScrollOffset < 0 || state.ScrollOffset > maxScroll {
 			state.ScrollOffset = max(f32(0), min(state.ScrollOffset, maxScroll))
 		}
 		if state.Anchor.Index >= itemCount {
 			state.Anchor = ItemOffset{}
+		}
+
+		if attrs.KeyboardScroll && HasFocus() && itemCount > 0 {
+			if k := GetFrameInput().Key; k != KeyCodeNone {
+				mods := GetInputState().Modifiers
+				lineStep := max(f32(32), min(avgHeight, effectiveViewH*0.4))
+				pageStep := max(f32(32), effectiveViewH*0.9)
+				handled := false
+				if mods == 0 {
+					switch k {
+					case KeyDown:
+						targetY := min(maxScroll, scroll[1]+lineStep)
+						state.toEnd = false
+						scroll[1] = targetY
+						SetScrollOffset(scroll)
+						handled = true
+					case KeyUp:
+						targetY := max(f32(0), scroll[1]-lineStep)
+						state.toEnd = false
+						scroll[1] = targetY
+						SetScrollOffset(scroll)
+						handled = true
+					case KeyPageDown:
+						targetY := min(maxScroll, scroll[1]+pageStep)
+						state.toEnd = false
+						scroll[1] = targetY
+						SetScrollOffset(scroll)
+						handled = true
+					case KeyPageUp:
+						targetY := max(f32(0), scroll[1]-pageStep)
+						state.toEnd = false
+						scroll[1] = targetY
+						SetScrollOffset(scroll)
+						handled = true
+					case KeyHome:
+						state.toEnd = false
+						scroll[1] = 0
+						SetScrollOffset(scroll)
+						handled = true
+					case KeyEnd:
+						state.toEnd = true
+						state.endMargin = 0
+						handled = true
+					}
+				}
+				if !handled && (k == KeyLeft || k == KeyRight) && maxScrollX > scrollOverflowEps && mods&^ModShift == 0 {
+					step := f32(48)
+					if mods&ModShift != 0 {
+						step = max(f32(48), size[0]*0.8)
+					}
+					if k == KeyLeft {
+						step = -step
+					}
+					scroll[0] = max(f32(0), min(scroll[0]+step, maxScrollX))
+					SetScrollOffset(scroll)
+					handled = true
+				}
+				if handled {
+					ShowFocusIndicator()
+					GetFrameInput().Key = KeyCodeNone
+					RequestNextFrame()
+				}
+			}
 		}
 
 		var scrollOffset0 = state.ScrollOffset
@@ -1147,39 +1636,79 @@ func virtualListView(key any, attrs VirtualListAttrs, scrollBar ScrollBarFn) {
 			state.Width = width
 		}
 
-		// ScrollToIndex / At: list-owned height walk; Frac places item top in view.
+		// resolveIndexTop computes targetIndex's document-Y offset in O(1)
+		// (walking at most N*2 rows around the anchor or ends; estimating via
+		// avgHeight in the deep middle) so jumping in 100k-row lists stays fast.
+		resolveIndexTop := func(targetIndex int) (top f32, reanchored bool) {
+			dist := targetIndex - state.Anchor.Index
+			if dist < 0 {
+				dist = -dist
+			}
+			if dist <= N*2 {
+				top = state.Anchor.Offset
+				for i := state.Anchor.Index; i < targetIndex; i++ {
+					top += heightOf(i, width)
+				}
+				for i := state.Anchor.Index; i > targetIndex; i-- {
+					top -= heightOf(i-1, width)
+				}
+				if top < 0 {
+					top = 0
+				}
+				return top, false
+			}
+			if targetIndex <= N*2 {
+				for i := 0; i < targetIndex; i++ {
+					top += heightOf(i, width)
+				}
+				state.Anchor = ItemOffset{Index: targetIndex, Offset: top}
+				return top, true
+			}
+			if targetIndex >= itemCount-N*2 {
+				tailStart := max(0, itemCount-N*2)
+				tailH := sumHeightsFrom(tailStart, width)
+				contentEnd := avgHeight*f32(tailStart) + tailH
+				if contentEnd > state.TotalHeight {
+					state.TotalHeight = contentEnd
+					state.endFloor = state.TotalHeight
+					state.endFloorCount = itemCount
+					state.endFloorWidth = width
+					maxScroll = max(0, state.TotalHeight+bottomGutter-size[1])
+				}
+				top = state.TotalHeight
+				for i := itemCount - 1; i >= targetIndex; i-- {
+					top -= heightOf(i, width)
+				}
+				if top < 0 {
+					top = 0
+				}
+				state.Anchor = ItemOffset{Index: targetIndex, Offset: top}
+				return top, true
+			}
+			top = avgHeight * f32(targetIndex)
+			state.Anchor = ItemOffset{Index: targetIndex, Offset: top}
+			return top, true
+		}
+
+		// ScrollToIndex / At: list-owned height walk; Frac places item top (+SubOffset) in view.
 		if state.hasToIndex && itemCount > 0 {
-			targetIndex := state.toIndex
-			if targetIndex < 0 {
-				targetIndex = 0
+			targetIndex := min(max(0, state.toIndex), itemCount-1)
+			top, _ := resolveIndexTop(targetIndex)
+			itemH := heightOf(targetIndex, width)
+			if top+itemH > state.TotalHeight {
+				state.TotalHeight = top + itemH
+				state.endFloor = state.TotalHeight
+				state.endFloorCount = itemCount
+				state.endFloorWidth = width
+				maxScroll = max(0, state.TotalHeight+bottomGutter-size[1])
 			}
-			if targetIndex >= itemCount {
-				targetIndex = itemCount - 1
-			}
-			top := state.Anchor.Offset
-			for i := state.Anchor.Index; i < targetIndex; i++ {
-				top += heightOf(i, width)
-			}
-			for i := state.Anchor.Index; i > targetIndex; i-- {
-				top -= heightOf(i-1, width)
-			}
-			frac := state.toIndexFrac
-			if frac < 0 {
-				frac = 0
-			}
-			if frac > 1 {
-				frac = 1
-			}
-			// itemTop - scroll = frac * viewportH  →  scroll = itemTop - frac*viewH
-			target := top - frac*size[1]
-			maxScroll := max(0, state.TotalHeight-size[1])
-			if target < 0 {
-				target = 0
-			}
-			if target > maxScroll {
-				target = maxScroll
-			}
-			SetScrollOffset(Vec2{0, target})
+			frac := min(f32(1), max(f32(0), state.toIndexFrac))
+			subOff := min(max(f32(0), state.toIndexSub), itemH)
+			// itemTop + subOff - scroll = frac * viewportH  →  scroll = itemTop + subOff - frac*viewH
+			target := top + subOff - frac*effectiveViewH
+			maxScroll = max(0, state.TotalHeight+bottomGutter-size[1])
+			target = max(f32(0), min(target, maxScroll))
+			SetScrollOffset(Vec2{scroll[0], target})
 			RequestNextFrame()
 			scroll = GetScrollOffset()
 			state.hasToIndex = false
@@ -1191,13 +1720,14 @@ func virtualListView(key any, attrs VirtualListAttrs, scrollBar ScrollBarFn) {
 		if state.hasToOffset {
 			if itemCount <= 0 {
 				state.hasToOffset = false
-				SetScrollOffset(Vec2{})
+				SetScrollOffset(Vec2{scroll[0], 0})
+				scroll[1] = 0
 				state.ScrollOffset = 0
 				state.Anchor = ItemOffset{}
 			} else {
-				maxOff := max(0, state.TotalHeight-size[1])
+				maxOff := max(0, state.TotalHeight+bottomGutter-size[1])
 				target := max(f32(0), min(state.toOffset, maxOff))
-				SetScrollOffset(Vec2{0, target})
+				SetScrollOffset(Vec2{scroll[0], target})
 				RequestNextFrame()
 				scroll = GetScrollOffset()
 				state.ScrollOffset = scroll[1]
@@ -1206,8 +1736,52 @@ func virtualListView(key any, attrs VirtualListAttrs, scrollBar ScrollBarFn) {
 			}
 		}
 
-		// consume a scroll-into-view command, if one is addressed at us
-		// (an item that isn't in the list — filtered out, gone — is a no-op)
+		// revealIndex brings targetIndex (or its [subOffset, subOffset+subHeight] sub-rect)
+		// minimally into [scroll[1], scroll[1]+effectiveViewH] in O(1).
+		revealIndex := func(rev vlistToReveal) {
+			if itemCount <= 0 {
+				return
+			}
+			targetIndex := min(max(0, rev.Index), itemCount-1)
+			top, reanchored := resolveIndexTop(targetIndex)
+			height := heightOf(targetIndex, width)
+			if top+height > state.TotalHeight {
+				state.TotalHeight = top + height
+				state.endFloor = state.TotalHeight
+				state.endFloorCount = itemCount
+				state.endFloorWidth = width
+				maxScroll = max(0, state.TotalHeight+bottomGutter-size[1])
+			}
+			rectTop := top
+			rectBot := top + height
+			if rev.SubHeight > 0 {
+				subOff := min(max(f32(0), rev.SubOffset), height)
+				rectTop = top + subOff
+				rectBot = min(top+height, rectTop+rev.SubHeight)
+			}
+
+			target := scroll[1]
+			if rectTop < scroll[1] {
+				target = rectTop // above the viewport: align top edge
+			} else if rectBot > scroll[1]+effectiveViewH {
+				target = rectBot - effectiveViewH // below: align bottom edge
+				if target > rectTop {
+					target = rectTop
+				}
+			}
+			target = max(f32(0), min(target, maxScroll))
+			if target != scroll[1] {
+				SetScrollOffset(Vec2{scroll[0], target})
+				RequestNextFrame()
+				scroll = GetScrollOffset()
+				state.Anchor = ItemOffset{Index: targetIndex, Offset: max(0, top)}
+				state.ScrollOffset = scroll[1]
+			} else if reanchored {
+				state.ScrollOffset = scroll[1]
+			}
+		}
+
+		// consume scroll-into-view commands (key-based or fast index-based)
 		if revealId, ok := _VirtualListTakeScrollIntoView(key); ok {
 			targetIndex := -1
 			for i := 0; i < itemCount; i++ {
@@ -1217,28 +1791,13 @@ func virtualListView(key any, attrs VirtualListAttrs, scrollBar ScrollBarFn) {
 				}
 			}
 			if targetIndex >= 0 {
-				// walk from the anchor — the widget's own best truth for
-				// absolute offsets (estimates self-correct via re-anchoring)
-				top := state.Anchor.Offset
-				for i := state.Anchor.Index; i < targetIndex; i++ {
-					top += heightOf(i, width)
-				}
-				for i := state.Anchor.Index; i > targetIndex; i-- {
-					top -= heightOf(i-1, width)
-				}
-				height := heightOf(targetIndex, width)
-
-				target := scroll[1]
-				if top < scroll[1] {
-					target = top // above the viewport: align its top edge
-				} else if top+height > scroll[1]+size[1] {
-					target = top + height - size[1] // below: align bottom edge
-				}
-				if target != scroll[1] {
-					SetScrollOffset(Vec2{0, max(0, target)})
-					RequestNextFrame()
-					scroll = GetScrollOffset()
-				}
+				revealIndex(vlistToReveal{Index: targetIndex})
+			}
+		}
+		if state.hasToRevealIndex {
+			state.hasToRevealIndex = false
+			if itemCount > 0 {
+				revealIndex(state.toReveal)
 			}
 		}
 
@@ -1261,8 +1820,9 @@ func virtualListView(key any, attrs VirtualListAttrs, scrollBar ScrollBarFn) {
 		// totalHeight0 == 0 means there was no previous content to scale from —
 		// a freshly (re)built list. Rescaling then divides by zero (→ NaN → 0)
 		// and would wipe the offset, clobbering a just-restored scroll position;
-		// leave the offset untouched instead.
-		if widthChanged && totalHeight0 > 0 {
+		// leave the offset untouched instead. Also skip when TotalHeight is
+		// unchanged (fixed-height Table resizing columns) to avoid float jitter.
+		if widthChanged && totalHeight0 > 0 && state.TotalHeight != totalHeight0 {
 			/*
 				when width changes, heights change, and the anchor offset is now
 				wrong! we would like the scroll position to remain stable
@@ -1278,7 +1838,7 @@ func virtualListView(key any, attrs VirtualListAttrs, scrollBar ScrollBarFn) {
 			*/
 			state.Anchor.Offset = ZeroIfNaN(state.TotalHeight * state.Anchor.Offset / totalHeight0)
 			state.ScrollOffset = ZeroIfNaN(state.TotalHeight * scrollOffset0 / totalHeight0)
-			SetScrollOffset(Vec2{0, state.ScrollOffset})
+			SetScrollOffset(Vec2{scroll[0], state.ScrollOffset})
 		}
 
 		// ScrollToEnd: measure a real tail and seed the anchor at the last
@@ -1292,7 +1852,7 @@ func virtualListView(key any, attrs VirtualListAttrs, scrollBar ScrollBarFn) {
 			if itemCount <= 0 {
 				state.toEnd = false
 				state.endFloor = 0
-				SetScrollOffset(Vec2{})
+				SetScrollOffset(Vec2{scroll[0], 0})
 				state.ScrollOffset = 0
 			} else {
 				// Exact sum of the last min(N*2, n) rows; keep avg×count for
@@ -1315,8 +1875,8 @@ func virtualListView(key any, attrs VirtualListAttrs, scrollBar ScrollBarFn) {
 				}
 				lastH := max(1, heightOf(itemCount-1, width))
 				state.Anchor = ItemOffset{Index: itemCount - 1, Offset: state.TotalHeight - lastH}
-				target := max(f32(0), state.TotalHeight-size[1]-state.endMargin)
-				SetScrollOffset(Vec2{0, target})
+				target := max(f32(0), state.TotalHeight-effectiveViewH-state.endMargin)
+				SetScrollOffset(Vec2{scroll[0], target})
 				state.ScrollOffset = target
 			}
 		}
@@ -1348,8 +1908,12 @@ func virtualListView(key any, attrs VirtualListAttrs, scrollBar ScrollBarFn) {
 		for idx := startIndex; idx < itemCount; idx++ {
 			endIndex = idx + 1
 			height := heightOf(idx, width)
+			rowTop := spaceBefore + sumHeights
 			renderedHeight += height
 			sumHeights += height
+			if hooks.onRow != nil {
+				hooks.onRow(idx, rowTop, height)
+			}
 
 			var id = itemKeyFn(idx)
 			ContainerWithKey(id, Attrs(FixSize(width, height)), func() {
@@ -1402,7 +1966,7 @@ func virtualListView(key any, attrs VirtualListAttrs, scrollBar ScrollBarFn) {
 		// from what we walked and re-apply next frame. Large margins (pin far
 		// above the end) do not require the last row and clear after one apply.
 		if state.toEnd {
-			nearEnd := state.endMargin < size[1]
+			nearEnd := state.endMargin < effectiveViewH
 			if nearEnd && endIndex < itemCount {
 				contentEnd := measuredThrough + sumHeightsFrom(endIndex, width)
 				state.TotalHeight = contentEnd
@@ -1412,8 +1976,8 @@ func virtualListView(key any, attrs VirtualListAttrs, scrollBar ScrollBarFn) {
 				state.endFloorWidth = width
 				lastH := max(1, heightOf(itemCount-1, width))
 				state.Anchor = ItemOffset{Index: itemCount - 1, Offset: state.TotalHeight - lastH}
-				target := max(f32(0), state.TotalHeight-size[1]-state.endMargin)
-				SetScrollOffset(Vec2{0, target})
+				target := max(f32(0), state.TotalHeight-effectiveViewH-state.endMargin)
+				SetScrollOffset(Vec2{scroll[0], target})
 				state.ScrollOffset = target
 				RequestNextFrame()
 			} else {
@@ -1421,13 +1985,29 @@ func virtualListView(key any, attrs VirtualListAttrs, scrollBar ScrollBarFn) {
 			}
 		}
 
-		Element(Attrs(FixHeight(spaceAfter)))
+		if itemCount == 0 && horizOverflow {
+			Element(Attrs(FixSize(width, 0)))
+		} else {
+			Element(Attrs(FixHeight(spaceAfter + bottomGutter)))
+		}
+
+		if hooks.afterViewport != nil {
+			hooks.afterViewport(size)
+		} else if attrs.KeyboardScroll && HasVisibleFocus() && hooks.focusRing[3] > 0 {
+			Container(Attrs(Float(0, 0), FixSizeVec(size), InFront, ClickThrough, NoAnimate), func() {
+				widgetFocusBorder(size, 0, hooks.focusRing)
+			})
+		}
 
 		// Settled readbacks — after every SetScrollOffset above.
-		scrollOut := GetScrollOffset()[1]
-		maxOut := max(0, state.TotalHeight-size[1])
+		settled := GetScrollOffset()
+		scrollOut := settled[1]
+		maxOut := max(0, state.TotalHeight+bottomGutter-size[1])
 		if attrs.OutScrollOffset != nil {
 			*attrs.OutScrollOffset = scrollOut
+		}
+		if attrs.OutScrollOffsetX != nil {
+			*attrs.OutScrollOffsetX = settled[0]
 		}
 		if attrs.OutMaxScrollOffset != nil {
 			*attrs.OutMaxScrollOffset = maxOut
@@ -1465,5 +2045,4 @@ func virtualListView(key any, attrs VirtualListAttrs, scrollBar ScrollBarFn) {
 		DebugVar("vlist.last", lastVis)
 		DebugVar("vlist.spaceBefore", spaceBefore)
 		DebugVar("vlist.spaceAfter", spaceAfter)
-	})
 }

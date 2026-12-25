@@ -18,6 +18,14 @@ import (
 	"github.com/go-text/typesetting/language"
 )
 
+// TextOverflow controls how text behaves when it exceeds MaxLines or maxWidth.
+type TextOverflow uint8
+
+const (
+	TextOverflowClip     TextOverflow = iota // cap lines; clip horizontal overflow
+	TextOverflowEllipsis                     // append "…" (fallback "...") when truncated
+)
+
 type TextStyleAttrs struct {
 	// fontFamilies is the interned font family preference list, in priority
 	// order. Nil and emptyFamilyList are the empty list. Mutation goes
@@ -31,9 +39,21 @@ type TextStyleAttrs struct {
 
 	// Background is a highlight painted behind glyphs (zero = none).
 	// Distinct from layout AttrSet.Background.
-	Background Vec4
-	Underline  bool
-	Strike     bool
+	Background         Vec4
+	Underline          bool
+	UnderlineColor     Vec4    // HSLA; zero falls back to TextColor
+	UnderlineOffset    float32 // extra downward offset in pt from default underline Y
+	UnderlineThickness float32 // stroke thickness in pt; <= 0 uses default 1pt
+	Strike             bool
+
+	// Paragraph-level line spacing (zero = default natural font metrics).
+	LineHeight float32 // multiplier on natural line height (e.g. 1.5; 0 = 1.0)
+	LineGap    float32 // extra vertical leading in pt between wrapped lines
+
+	// Paragraph-level wrapping and truncation policy (zero = unlimited, soft-wrap, clip).
+	MaxLines int
+	Overflow TextOverflow
+	NoWrap   bool
 }
 
 // SetFontFamilies replaces the style's font family preference list (priority
@@ -56,14 +76,17 @@ func (s *TextStyleAttrs) SetFontFamilies(families ...string) {
 type StyleSpan struct {
 	From, To int
 	Style    TextStyleAttrs
+	Tag      any // comparable user tag (nil = non-interactive)
 }
 
 // TextSpan is a deferred range style for Text / ShapeText: mods are applied to
 // the call's paragraph base when the call runs (never field-wise inherit).
-// Build with Span(from, to, mods...).
+// Build with Span(from, to, mods...) or TaggedSpan(from, to, tag, mods...).
 type TextSpan struct {
-	From, To int
-	mods     []TextStyleFn
+	From, To  int
+	Tag       any
+	mods      []TextStyleFn
+	hoverMods []TextStyleFn
 }
 
 func DefaultFontAspect() FontAspect {
@@ -96,20 +119,32 @@ func TextStyleWith(base TextStyleAttrs, mods ...TextStyleFn) TextStyleAttrs {
 	return s
 }
 
-// resolveTextSpans applies each TextSpan's mods to base, producing StyleSpans.
-func resolveTextSpans(base TextStyleAttrs, spans []TextSpan) []StyleSpan {
+// ResolveTextSpans applies each TextSpan's mods to base, producing StyleSpans.
+// When hoveredTag is non-nil, spans whose Tag equals hoveredTag also apply
+// their WithHover modifiers.
+func ResolveTextSpans(base TextStyleAttrs, spans []TextSpan, hoveredTag any) []StyleSpan {
 	if len(spans) == 0 {
 		return nil
 	}
 	out := make([]StyleSpan, len(spans))
 	for i, sp := range spans {
+		st := TextStyleWith(base, sp.mods...)
+		if hoveredTag != nil && sp.Tag != nil && sp.Tag == hoveredTag && len(sp.hoverMods) > 0 {
+			st = TextStyleWith(st, sp.hoverMods...)
+		}
 		out[i] = StyleSpan{
 			From:  sp.From,
 			To:    sp.To,
-			Style: TextStyleWith(base, sp.mods...),
+			Style: st,
+			Tag:   sp.Tag,
 		}
 	}
 	return out
+}
+
+// resolveTextSpans applies each TextSpan's mods to base, producing StyleSpans.
+func resolveTextSpans(base TextStyleAttrs, spans []TextSpan) []StyleSpan {
+	return ResolveTextSpans(base, spans, nil)
 }
 
 // the background color of selected text
@@ -143,6 +178,15 @@ func overlayStyle(dst, spanStyle, base TextStyleAttrs) TextStyleAttrs {
 	}
 	if spanStyle.Underline != base.Underline {
 		dst.Underline = spanStyle.Underline
+	}
+	if spanStyle.UnderlineColor != base.UnderlineColor {
+		dst.UnderlineColor = spanStyle.UnderlineColor
+	}
+	if spanStyle.UnderlineOffset != base.UnderlineOffset {
+		dst.UnderlineOffset = spanStyle.UnderlineOffset
+	}
+	if spanStyle.UnderlineThickness != base.UnderlineThickness {
+		dst.UnderlineThickness = spanStyle.UnderlineThickness
 	}
 	if spanStyle.Strike != base.Strike {
 		dst.Strike = spanStyle.Strike
@@ -204,6 +248,7 @@ func flattenStyleSpans(base TextStyleAttrs, spans []StyleSpan, textLen int) []St
 		// Is this atom covered by any span?
 		covered := false
 		st := base
+		var tag any
 		for _, sp := range spans {
 			from, to := sp.From, sp.To
 			if from < 0 {
@@ -219,17 +264,20 @@ func flattenStyleSpans(base TextStyleAttrs, spans []StyleSpan, textLen int) []St
 			if a >= from && b <= to {
 				covered = true
 				st = overlayStyle(st, sp.Style, base)
+				if sp.Tag != nil {
+					tag = sp.Tag
+				}
 			}
 		}
-		if !covered || textStylesEqual(st, base) {
+		if !covered || (textStylesEqual(st, base) && tag == nil) {
 			continue
 		}
-		// coalesce with previous if same style and adjacent
-		if n := len(out); n > 0 && out[n-1].To == a && textStylesEqual(out[n-1].Style, st) {
+		// coalesce with previous if same style, same tag, and adjacent
+		if n := len(out); n > 0 && out[n-1].To == a && textStylesEqual(out[n-1].Style, st) && out[n-1].Tag == tag {
 			out[n-1].To = b
 			continue
 		}
-		out = append(out, StyleSpan{From: a, To: b, Style: st})
+		out = append(out, StyleSpan{From: a, To: b, Style: st, Tag: tag})
 	}
 	return out
 }
@@ -287,6 +335,9 @@ func textStylesEqual(a, b TextStyleAttrs) bool {
 		a.FontSize == b.FontSize &&
 		a.Background == b.Background &&
 		a.Underline == b.Underline &&
+		a.UnderlineColor == b.UnderlineColor &&
+		a.UnderlineOffset == b.UnderlineOffset &&
+		a.UnderlineThickness == b.UnderlineThickness &&
 		a.Strike == b.Strike &&
 		a.FontAspect == b.FontAspect &&
 		familyListEq(a.fontFamilies, b.fontFamilies)
@@ -296,6 +347,36 @@ func fontShapeEqual(a, b TextStyleAttrs) bool {
 	return a.FontSize == b.FontSize &&
 		a.FontAspect == b.FontAspect &&
 		familyListEq(a.fontFamilies, b.fontFamilies)
+}
+
+// SameFontShape reports whether a and b share shaping-tier font properties
+// (size, aspect, and interned family list). Render-tier properties (color,
+// background, underline, strike) do not affect shaping.
+func SameFontShape(a, b TextStyleAttrs) bool {
+	return fontShapeEqual(a, b)
+}
+
+func spansShapeEqual(base TextStyleAttrs, a, b []StyleSpan) bool {
+	ia, ib := 0, 0
+	for {
+		for ia < len(a) && fontShapeEqual(a[ia].Style, base) {
+			ia++
+		}
+		for ib < len(b) && fontShapeEqual(b[ib].Style, base) {
+			ib++
+		}
+		if ia == len(a) && ib == len(b) {
+			return true
+		}
+		if ia == len(a) || ib == len(b) {
+			return false
+		}
+		if a[ia].From != b[ib].From || a[ia].To != b[ib].To || !fontShapeEqual(a[ia].Style, b[ib].Style) {
+			return false
+		}
+		ia++
+		ib++
+	}
 }
 
 func familyListEq(a, b *internedFamilies) bool {
@@ -609,22 +690,17 @@ func shapedTextLineLayoutColor(line *ShapedTextLine, style TextStyleAttrs, spans
 			ui.current.glyphRunColor = style.TextColor
 		}
 
-		if !hasSpans && !hasSelection {
+		hasBaseDecor := style.Underline || style.Strike || style.Background != (Vec4{})
+		if !hasSpans && !hasBaseDecor && !hasSelection {
 			return
 		}
 
 		var rects []paintRect
-		if hasSpans {
+		if hasSpans || hasBaseDecor {
 			appendAdvanceBands(&rects, stamps, leading, lineEm, func(g *glyphStamp) Vec4 {
 				return styleAt(style, spans, int(g.Cluster)).Background
 			})
-			appendAdvanceBands(&rects, stamps, leading+lineEm+1, 1, func(g *glyphStamp) Vec4 {
-				st := styleAt(style, spans, int(g.Cluster))
-				if st.Underline {
-					return st.TextColor
-				}
-				return Vec4{}
-			})
+			appendUnderlineBands(&rects, stamps, leading+lineEm+1, style, spans)
 			appendAdvanceBands(&rects, stamps, leading+lineEm*0.55, 1, func(g *glyphStamp) Vec4 {
 				st := styleAt(style, spans, int(g.Cluster))
 				if st.Strike {
@@ -644,6 +720,98 @@ func shapedTextLineLayoutColor(line *ShapedTextLine, style TextStyleAttrs, spans
 		}
 		ui.current.paintRects = rects
 	})
+}
+
+type underlineSpec struct {
+	color Vec4
+	y     float32
+	h     float32
+}
+
+func appendUnderlineBands(dst *[]paintRect, stamps []glyphStamp, baseY float32, style TextStyleAttrs, spans []StyleSpan) {
+	var x, runX, runW float32
+	var runSpec underlineSpec
+	var have bool
+	flush := func() {
+		if have && runSpec.color != (Vec4{}) && runW > 0 {
+			*dst = append(*dst, paintRect{Origin: Vec2{runX, runSpec.y}, Size: Vec2{runW, runSpec.h}, Color: runSpec.color})
+		}
+		have = false
+		runW = 0
+	}
+	for i := range stamps {
+		g := &stamps[i]
+		if g.Advance <= 0 {
+			continue
+		}
+		st := styleAt(style, spans, int(g.Cluster))
+		var spec underlineSpec
+		if st.Underline {
+			c := st.UnderlineColor
+			if c == (Vec4{}) {
+				c = st.TextColor
+			}
+			h := st.UnderlineThickness
+			if h <= 0 {
+				h = 1
+			}
+			spec = underlineSpec{
+				color: c,
+				y:     baseY + st.UnderlineOffset,
+				h:     h,
+			}
+		}
+		if have && spec == runSpec {
+			runW += g.Advance
+		} else {
+			flush()
+			runX, runW, runSpec, have = x, g.Advance, spec, true
+		}
+		x += g.Advance
+	}
+	flush()
+}
+
+func underlineBottomExtent(st TextStyleAttrs) float32 {
+	if !st.Underline {
+		return 0
+	}
+	h := st.UnderlineThickness
+	if h <= 0 {
+		h = 1
+	}
+	ext := 1 + st.UnderlineOffset + h
+	if ext < 0 {
+		return 0
+	}
+	return ext
+}
+
+func maxUnderlineBottomExtent(base TextStyleAttrs, spans []StyleSpan) float32 {
+	ext := underlineBottomExtent(base)
+	for i := range spans {
+		if e := underlineBottomExtent(spans[i].Style); e > ext {
+			ext = e
+		}
+	}
+	return ext
+}
+
+func maxTextSpanUnderlineBottomExtent(base TextStyleAttrs, spans []TextSpan) float32 {
+	ext := underlineBottomExtent(base)
+	for i := range spans {
+		st := TextStyleWith(base, spans[i].mods...)
+		if e := underlineBottomExtent(st); e > ext {
+			ext = e
+		}
+		if len(spans[i].hoverMods) > 0 {
+			stH := TextStyleWith(st, spans[i].hoverMods...)
+			if e := underlineBottomExtent(stH); e > ext {
+				ext = e
+			}
+		}
+	}
+	return ext
 }
 
 func appendAdvanceBands(dst *[]paintRect, stamps []glyphStamp, y, h float32, color func(*glyphStamp) Vec4) {
@@ -818,16 +986,26 @@ func shapedTextLayoutFlat(shaped ShapedText, style TextStyleAttrs, selectionFrom
 		blockAttrs.SelfAlign = AlignEnd
 	}
 	if n := len(shaped.Lines); n > 0 && rowHeight <= 0 {
-		blockAttrs.Padding[PAD_BOTTOM] = shaped.Lines[n-1].descenderPad
-		blockAttrs.Padding[PAD_TOP] = blockAttrs.Padding[PAD_BOTTOM]
+		padTop := shaped.Lines[n-1].descenderPad
+		padBottom := padTop
+		if ext := maxUnderlineBottomExtent(style, spans); ext > padBottom {
+			padBottom = ext
+		}
+		blockAttrs.Padding[PAD_TOP] = padTop
+		blockAttrs.Padding[PAD_BOTTOM] = padBottom
+	}
+	if len(shaped.Lines) > 0 && style.Overflow == TextOverflowClip && (style.MaxLines > 0 || style.NoWrap) {
+		blockAttrs.Clip = true
 	}
 
-	// A single line with no spans and no selection — the overwhelmingly
-	// common label — folds the line onto the block: one container instead of
-	// two. The line container otherwise only contributes its min box (the
-	// first line has zero leading) plus decoration bands, absent here. Same
-	// outer geometry: glyphs at y = descender pad via the block's top pad.
-	if len(shaped.Lines) == 1 && len(spans) == 0 && selectionFrom == selectionTo && rowHeight <= 0 {
+	// A single line with no spans, no base decorations, and no selection — the
+	// overwhelmingly common label — folds the line onto the block: one
+	// container instead of two. The line container otherwise only contributes
+	// its min box (the first line has zero leading) plus decoration bands,
+	// absent here. Same outer geometry: glyphs at y = descender pad via the
+	// block's top pad.
+	hasBaseDecor := style.Underline || style.Strike || style.Background != (Vec4{})
+	if len(shaped.Lines) == 1 && len(spans) == 0 && !hasBaseDecor && selectionFrom == selectionTo && rowHeight <= 0 {
 		line := &shaped.Lines[0]
 		lineEm := line.lineEm
 		if lineEm <= 0 {
@@ -859,6 +1037,194 @@ func shapedTextLayoutFlat(shaped ShapedText, style TextStyleAttrs, selectionFrom
 			shapedTextLineLayoutColor(line, style, spans, shaped.BaseDir, selectionFrom, selectionTo, &nextLinePaddingTop, selectionColor, rowHeight)
 		}
 	})
+}
+
+func isRegionalIndicator(r rune) bool {
+	return r >= 0x1F1E6 && r <= 0x1F1FF
+}
+
+func isGraphemeExtender(r rune) bool {
+	return unicode.IsMark(r) ||
+		(r >= 0xFE00 && r <= 0xFE0F) ||
+		(r >= 0xE0100 && r <= 0xE01EF) ||
+		(r >= 0x1F3FB && r <= 0x1F3FF) ||
+		(r >= 0xE0020 && r <= 0xE007F)
+}
+
+// NextGraphemeEnd returns the exclusive end rune index of the grapheme cluster
+// starting at runes[i], keeping combining marks, variation selectors, skin-tone
+// modifiers, ZWJ emoji sequences, regional indicator pairs, and CRLF intact.
+func NextGraphemeEnd(runes []rune, i int) int {
+	n := len(runes)
+	if i >= n {
+		return n
+	}
+	if runes[i] == '\r' && i+1 < n && runes[i+1] == '\n' {
+		return i + 2
+	}
+	end := i + 1
+	if isRegionalIndicator(runes[i]) && end < n && isRegionalIndicator(runes[end]) {
+		end++
+	}
+	for {
+		for end < n && isGraphemeExtender(runes[end]) {
+			end++
+		}
+		if end < n && runes[end] == '\u200D' {
+			end++
+			if end < n {
+				end++
+				continue
+			}
+		}
+		break
+	}
+	return end
+}
+
+// TruncateGraphemeSafe returns the longest prefix of s containing at most
+// maxRunes runes without splitting a grapheme cluster.
+func TruncateGraphemeSafe(s string, maxRunes int) string {
+	if maxRunes <= 0 || s == "" {
+		return ""
+	}
+	if utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	runes := []rune(s)
+	cut := 0
+	for cut < len(runes) {
+		next := NextGraphemeEnd(runes, cut)
+		if next > maxRunes {
+			break
+		}
+		cut = next
+	}
+	if cut == 0 {
+		return ""
+	}
+	return string(runes[:cut])
+}
+
+// HitSpan tests pt against the visual glyph boxes of shaped inside contentRect
+// (shifted by scroll), returning the matching StyleSpan's Tag, rune index, and
+// whether a tagged span was hit. Works with wrapping, bidi, RTL alignment,
+// ellipsis, and ruby annotations with zero heap allocations.
+func HitSpan(shaped ShapedText, contentRect Rect, scroll Vec2, pt Vec2, spans []StyleSpan) (tag any, runeIdx int, ok bool) {
+	if len(shaped.Lines) == 0 || len(spans) == 0 {
+		return nil, -1, false
+	}
+	lineY := contentRect.Origin[1] - scroll[1]
+	lastLine := len(shaped.Lines) - 1
+	for li := range shaped.Lines {
+		line := &shaped.Lines[li]
+		lineEm := line.lineEm
+		if lineEm <= 0 {
+			lineEm = line.Height
+		}
+		hitH := max(line.Height, lineEm)
+		if li == lastLine {
+			hitH = max(lineEm+2, line.Height)
+		}
+		if pt[1] >= lineY && pt[1] < lineY+hitH {
+			lineX := contentRect.Origin[0] - scroll[0]
+			if shaped.BaseDir == RTL && contentRect.Size[0] > line.Width {
+				lineX += contentRect.Size[0] - line.Width
+			}
+			x := lineX
+			for si := range line.stamps {
+				st := &line.stamps[si]
+				if st.Advance <= 0 {
+					continue
+				}
+				if pt[0] >= x && pt[0] < x+st.Advance {
+					if st.Cluster < 0 {
+						return nil, -1, false
+					}
+					rIdx := int(st.Cluster)
+					for j := len(spans) - 1; j >= 0; j-- {
+						sp := &spans[j]
+						if sp.Tag != nil && rIdx >= sp.From && rIdx < sp.To {
+							return sp.Tag, rIdx, true
+						}
+					}
+					return nil, rIdx, false
+				}
+				x += st.Advance
+			}
+			return nil, -1, false
+		}
+		lineY += line.Height
+	}
+	return nil, -1, false
+}
+
+// StampSpanInteraction records the hovered and clicked span tags for the
+// current container so HoveredSpan / ClickedSpan / *Of can read them back.
+func StampSpanInteraction(hovered, clicked any) {
+	if ui.current == nil {
+		return
+	}
+	ui.current.spanHovered = hovered
+	ui.current.spanClicked = clicked
+	ui.current.spanStamped = true
+}
+
+// HoveredSpan returns the hovered span Tag stamped on the current container, or
+// on its last child (e.g. immediately after Text() or RichText()).
+func HoveredSpan() any {
+	if ui.current == nil {
+		return nil
+	}
+	if ui.current.spanStamped {
+		return ui.current.spanHovered
+	}
+	if n := len(ui.current.children); n > 0 {
+		return ui.current.children[n-1].spanHovered
+	}
+	return nil
+}
+
+// ClickedSpan returns the clicked span Tag stamped on the current container, or
+// on its last child (e.g. immediately after Text() or RichText()).
+func ClickedSpan() any {
+	if ui.current == nil {
+		return nil
+	}
+	if ui.current.spanStamped {
+		return ui.current.spanClicked
+	}
+	if n := len(ui.current.children); n > 0 {
+		return ui.current.children[n-1].spanClicked
+	}
+	return nil
+}
+
+// HoveredSpanOf returns the hovered span Tag stamped on id during this frame.
+func HoveredSpanOf(id ContainerId) any {
+	n := resolveIdent(id)
+	if n == nil || n.frameContainer == nil || n.frameContainerNum != ui.FrameNumber {
+		return nil
+	}
+	return n.frameContainer.spanHovered
+}
+
+// ClickedSpanOf returns the clicked span Tag stamped on id during this frame.
+func ClickedSpanOf(id ContainerId) any {
+	n := resolveIdent(id)
+	if n == nil || n.frameContainer == nil || n.frameContainerNum != ui.FrameNumber {
+		return nil
+	}
+	return n.frameContainer.spanClicked
+}
+
+func anySpanHasTag(spans []TextSpan) bool {
+	for i := range spans {
+		if spans[i].Tag != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // Generated by ChatGPT (initially)
@@ -897,6 +1263,101 @@ func DecorativeText(label string, style TextStyleAttrs) {
 	text(label, style, true)
 }
 
+type iconRunKey struct {
+	FontId   FontId
+	GlyphId  GlyphId
+	BoxEm    f32
+	RasterEm f32
+}
+
+type iconRunEntry struct {
+	Width f32
+	Data  *GlyphRunData
+}
+
+// DecorativeIcon draws a single icon glyph rasterized at style.FontSize × scale
+// and centered vertically on the face's ascender/descender midpoint inside a
+// layout box whose height remains style.FontSize. Like DecorativeText, the
+// character is not exposed to assistive technology.
+func DecorativeIcon(r rune, style TextStyleAttrs, scale f32) {
+	if r == 0 {
+		return
+	}
+	res.syncShapeCachesToEpoch()
+	boxEm := style.FontSize
+	if boxEm <= 0 {
+		boxEm = DefaultTextSize
+	}
+	if scale <= 0 {
+		scale = 1
+	}
+	rasterEm := boxEm * scale
+
+	var fontId FontId
+	var glyphId GlyphId
+	for _, fid := range fontIdsForStyle(style) {
+		gid := LookupGlyph(fid, r)
+		if gid != 0 && !GetFace(fid).colorPaintOnly {
+			fontId, glyphId = fid, gid
+			break
+		}
+	}
+	if fontId == 0 && style.FontAspect != DefaultFontAspect() {
+		norm := style
+		norm.FontAspect = DefaultFontAspect()
+		for _, fid := range fontIdsForStyle(norm) {
+			gid := LookupGlyph(fid, r)
+			if gid != 0 && !GetFace(fid).colorPaintOnly {
+				fontId, glyphId = fid, gid
+				break
+			}
+		}
+	}
+	if (fontId == 0 || glyphId == 0) && (style.fontFamilies == nil || style.fontFamilies == emptyFamilyList) {
+		fontId, glyphId = FallbackFontFor(r, style.FontAspect)
+	}
+	if fontId == 0 || glyphId == 0 {
+		return
+	}
+
+	key := iconRunKey{FontId: fontId, GlyphId: glyphId, BoxEm: boxEm, RasterEm: rasterEm}
+	entry, ok := res.iconRunCache.Get(key)
+	if !ok {
+		advUnits := XAdvance(fontId, glyphId)
+		face := GetFace(fontId)
+		width := rasterEm
+		fontMidEm := f32(0.5)
+		if face.InvUPM > 0 {
+			if advUnits > 0 {
+				width = advUnits * face.InvUPM * rasterEm
+			}
+			fontMidEm = (face.Ascender + face.Descender) * 0.5 * face.InvUPM
+		}
+		offsetY := 0.5*boxEm + (fontMidEm-glyphBaselineFrac)*rasterEm
+		run := GlyphRun{
+			Rect:        Rect{Size: Vec2{width, rasterEm}},
+			FontId:      fontId,
+			GlyphId:     glyphId,
+			GlyphOffset: Vec2{0, offsetY},
+		}
+		entry = iconRunEntry{
+			Width: width,
+			Data:  ownGlyphRunData([]GlyphRun{run}),
+		}
+		res.iconRunCache.Set(key, entry)
+	}
+
+	var blockAttrs AttrSet
+	blockAttrs.Row = true
+	blockAttrs.MinSize = Vec2{entry.Width, boxEm}
+	Container(blockAttrs, func() {
+		ui.current.textRunWidth = entry.Width
+		ui.current.textRunEm = rasterEm
+		ui.current.glyphData = entry.Data
+		ui.current.glyphRunColor = style.TextColor
+	})
+}
+
 func text(label string, style TextStyleAttrs, decorative bool, spans ...TextSpan) {
 	// For performance reasons, do not accept text larger than 16kb
 	// We will add a segmented text view in the future to handle large text blobs
@@ -909,17 +1370,169 @@ func text(label string, style TextStyleAttrs, decorative bool, spans ...TextSpan
 			maxWidth = 0
 		}
 	}
-	// Resolve + flatten spans once; shaping and layout share the result.
-	var flat []StyleSpan
-	if len(spans) > 0 {
-		flat = effectiveSpans(style, resolveTextSpans(style, spans), utf8.RuneCountInString(label))
-	}
-	shaped := shapeTextMaxFlat(label, style, maxWidth, flat)
 	source := label
 	if decorative {
 		source = ""
 	}
-	shapedTextLayoutFlat(shaped, style, 0, 0, flat, source, SelectionColor, 0)
+	// Fast path: non-tagged text keeps exact zero-hook layout & 1-container folding.
+	if !anySpanHasTag(spans) {
+		var flat []StyleSpan
+		if len(spans) > 0 {
+			flat = effectiveSpans(style, resolveTextSpans(style, spans), utf8.RuneCountInString(label))
+		}
+		shaped := shapeTextMaxFlat(label, style, maxWidth, flat)
+		shapedTextLayoutFlat(shaped, style, 0, 0, flat, source, SelectionColor, 0)
+		return
+	}
+
+	// Tagged-span interactive path: single block container with per-span hit-testing,
+	// hover style resolution, drag-slop click guard, and touch tap support.
+	runeCount := utf8.RuneCountInString(label)
+	baseFlat := effectiveSpans(style, ResolveTextSpans(style, spans, nil), runeCount)
+	shaped := shapeTextMaxFlat(label, style, maxWidth, baseFlat)
+
+	ui.anyAccess = true
+	var blockAttrs AttrSet
+	if shaped.BaseDir == RTL {
+		blockAttrs.SelfAlign = AlignEnd
+	}
+	if n := len(shaped.Lines); n > 0 {
+		padTop := shaped.Lines[n-1].descenderPad
+		padBottom := padTop
+		if ext := maxTextSpanUnderlineBottomExtent(style, spans); ext > padBottom {
+			padBottom = ext
+		}
+		blockAttrs.Padding[PAD_TOP] = padTop
+		blockAttrs.Padding[PAD_BOTTOM] = padBottom
+	}
+	if len(shaped.Lines) > 0 && style.Overflow == TextOverflowClip && (style.MaxLines > 0 || style.NoWrap) {
+		blockAttrs.Clip = true
+	}
+
+	Container(blockAttrs, func() {
+		ui.current.accessText = source
+
+		type spanInteractState struct {
+			pressTag  any
+			pressPt   Vec2
+			dragMoved bool
+			touchId   uint32
+			touchTag  any
+			touchPt   Vec2
+			touchOver bool
+		}
+		st := Use[spanInteractState]("span-interact")
+
+		const clickSlop float32 = 4
+		const slopSq = clickSlop * clickSlop
+
+		screenRect := GetScreenRect()
+		contentRect := GetContentRect()
+		var hoveredTag, clickedTag any
+
+		// Touch tap tracking for tagged spans.
+		if st.touchId != 0 {
+			if ti, ok := TouchById(st.touchId); ok {
+				dx, dy := ti.Pos[0]-st.touchPt[0], ti.Pos[1]-st.touchPt[1]
+				if dx*dx+dy*dy >= slopSq {
+					st.touchOver = false
+				} else if st.touchOver {
+					if !RectContainsPoint(screenRect, ti.Pos) {
+						st.touchOver = false
+					} else if tag, _, hit := HitSpan(shaped, contentRect, Vec2{}, ti.Pos, baseFlat); !hit || tag != st.touchTag {
+						st.touchOver = false
+					}
+				}
+				if st.touchOver {
+					hoveredTag = st.touchTag
+				}
+			} else {
+				if st.touchOver && st.touchTag != nil {
+					clickedTag = st.touchTag
+					RequestNextFrame()
+				}
+				st.touchId, st.touchTag, st.touchOver = 0, nil, false
+			}
+		}
+		if st.touchId == 0 && IsTouched() {
+			for _, id := range TouchingIds(nil) {
+				if ti, ok := TouchById(id); ok && RectContainsPoint(screenRect, ti.Pos) {
+					if tag, _, hit := HitSpan(shaped, contentRect, Vec2{}, ti.Pos, baseFlat); hit {
+						st.touchId = id
+						st.touchTag = tag
+						st.touchPt = ti.Pos
+						st.touchOver = true
+						hoveredTag = tag
+						break
+					}
+				}
+			}
+		}
+
+		// Mouse hover and click-with-slop tracking (only engage PressAction on tagged spans).
+		if !GetInputState().MouseFromTouch {
+			pt := GetInputState().MousePoint
+			if IsHovered() && RectContainsPoint(screenRect, pt) {
+				if tag, _, hit := HitSpan(shaped, contentRect, Vec2{}, pt, baseFlat); hit {
+					hoveredTag = tag
+				}
+			}
+			if hoveredTag != nil && !st.dragMoved {
+				ModAttrs(DefaultCursor(CursorPointer))
+			}
+			if hoveredTag != nil || IsActive() {
+				mouse := GetFrameInput().Mouse
+				isPrimary := GetInputState().MouseButton == MousePrimary
+				if mouse.Has(MouseClick) && isPrimary && hoveredTag != nil {
+					st.pressTag = hoveredTag
+					st.pressPt = pt
+					st.dragMoved = false
+				}
+				released := PressAction()
+				if IsActive() && st.pressTag != nil && !st.dragMoved {
+					dx, dy := pt[0]-st.pressPt[0], pt[1]-st.pressPt[1]
+					if dx*dx+dy*dy >= slopSq {
+						st.dragMoved = true
+						st.pressTag = nil
+					}
+				}
+				if released {
+					if st.pressTag != nil && !st.dragMoved && hoveredTag == st.pressTag {
+						dx, dy := pt[0]-st.pressPt[0], pt[1]-st.pressPt[1]
+						if dx*dx+dy*dy < slopSq {
+							clickedTag = st.pressTag
+						}
+					}
+					st.pressTag = nil
+					st.dragMoved = false
+				} else if !IsActive() {
+					st.pressTag = nil
+					st.dragMoved = false
+				}
+			} else {
+				st.pressTag = nil
+				st.dragMoved = false
+			}
+		}
+
+		StampSpanInteraction(hoveredTag, clickedTag)
+
+		paintFlat := baseFlat
+		paintShaped := shaped
+		if hoveredTag != nil {
+			hoverFlat := effectiveSpans(style, ResolveTextSpans(style, spans, hoveredTag), runeCount)
+			paintFlat = hoverFlat
+			if !spansShapeEqual(style, baseFlat, hoverFlat) {
+				paintShaped = shapeTextMaxFlat(label, style, maxWidth, hoverFlat)
+			}
+		}
+
+		var nextLinePaddingTop float32
+		for idx := range paintShaped.Lines {
+			line := &paintShaped.Lines[idx]
+			shapedTextLineLayoutColor(line, style, paintFlat, paintShaped.BaseDir, 0, 0, &nextLinePaddingTop, SelectionColor, 0)
+		}
+	})
 }
 
 type TextLayout struct {
@@ -932,6 +1545,8 @@ type GlyphsSegment struct {
 	Height          float32
 	EndsWithNewline bool
 	Glyphs          []Glyph
+	runeStart       int // inclusive start rune index in ShapedText.Runes
+	runeEnd         int // exclusive end rune index in ShapedText.Runes
 	tabWidth        float32 // four space advances; placement resolves the next stop
 	// descenderDepth is ink below the baseline at this segment's em, from
 	// the style's primary face (not the coverage/fallback face). Line pad
@@ -967,6 +1582,8 @@ var sharedShapeBuffer = harfbuzz.NewBuffer()
 
 func shapeSegment(props GlyphSegmentProps, text []rune, start, length int) (s GlyphsSegment) {
 	s.GlyphSegmentProps = props
+	s.runeStart = start
+	s.runeEnd = start + length
 	s.EndsWithNewline = length > 0 && text[start+length-1] == '\n'
 	s.Glyphs = make([]Glyph, 0, length)
 
@@ -1122,7 +1739,106 @@ func produceShapedSegments(runes []rune, dirs []Direction, base TextStyleAttrs, 
 	return allSegments
 }
 
-func lineBreakShapedSegments(allSegments []GlyphsSegment, style TextStyleAttrs, maxWidth float32) []ShapedTextLine {
+func isKinsokuNoLineStart(r rune) bool {
+	if r < 0x2000 {
+		return false
+	}
+	switch r {
+	case '」', '』', '）', '】', '〕', '〉', '》', '］', '｝', '”', '’',
+		'〙', '〛', '〟', '｠', '｣',
+		'。', '、', '，', '．', '！', '？', '：', '；', '・', 'ー', '〜', '～',
+		'…', '‥', '｡', '､', '･', 'ｰ', '‼', '⁇', '⁈', '⁉', '‐', '–', '—',
+		'々', 'ゝ', 'ゞ', 'ヽ', 'ヾ', '〻', '〵',
+		'ぁ', 'ぃ', 'ぅ', 'ぇ', 'ぉ', 'っ', 'ゃ', 'ゅ', 'ょ', 'ゎ', 'ゕ', 'ゖ',
+		'ァ', 'ィ', 'ゥ', 'ェ', 'ォ', 'ッ', 'ャ', 'ュ', 'ョ', 'ヮ', 'ヵ', 'ヶ':
+		return true
+	}
+	return r >= 0x31F0 && r <= 0x31FF
+}
+
+func isKinsokuNoLineEnd(r rune) bool {
+	if r < 0x2000 {
+		return false
+	}
+	switch r {
+	case '「', '『', '（', '【', '〔', '〈', '《', '［', '｛', '“', '‘',
+		'〘', '〚', '〝', '｟', '｢':
+		return true
+	}
+	return false
+}
+
+func kinsokuProhibitsBreak(prev, next rune) bool {
+	return isKinsokuNoLineEnd(prev) || isKinsokuNoLineStart(next)
+}
+
+func isCJKBreakScript(sc language.Script) bool {
+	return sc == language.Han || sc == language.Hiragana || sc == language.Katakana || sc == language.Bopomofo
+}
+
+func segmentFirstRune(seg *GlyphsSegment, runes []rune) rune {
+	if seg.runeStart >= 0 && seg.runeStart < len(runes) {
+		return runes[seg.runeStart]
+	}
+	if len(seg.Glyphs) > 0 {
+		idx := 0
+		if seg.Dir == RTL {
+			idx = len(seg.Glyphs) - 1
+		}
+		if c := int(seg.Glyphs[idx].Cluster); c >= 0 && c < len(runes) {
+			return runes[c]
+		}
+	}
+	return 0
+}
+
+func segmentLastRune(seg *GlyphsSegment, runes []rune) rune {
+	if seg.runeEnd > seg.runeStart && seg.runeEnd <= len(runes) {
+		r := runes[seg.runeEnd-1]
+		if r == '\n' && seg.runeEnd-2 >= seg.runeStart {
+			return runes[seg.runeEnd-2]
+		}
+		return r
+	}
+	if len(seg.Glyphs) > 0 {
+		idx := len(seg.Glyphs) - 1
+		if seg.Dir == RTL {
+			idx = 0
+		}
+		if c := int(seg.Glyphs[idx].Cluster); c >= 0 && c < len(runes) {
+			return runes[c]
+		}
+	}
+	return 0
+}
+
+func canSplitMidLine(seg *GlyphsSegment, runes []rune) bool {
+	if len(seg.ruby) > 0 || seg.isTab || seg.Dir != LTR || len(seg.Glyphs) <= 1 {
+		return false
+	}
+	if isCJKBreakScript(seg.sc) {
+		return true
+	}
+	if seg.sc == language.Common {
+		r := segmentFirstRune(seg, runes)
+		return r >= 0x2000 && (isKinsokuNoLineStart(r) || isKinsokuNoLineEnd(r))
+	}
+	return false
+}
+
+func undoRubyRightOverhang(seg *GlyphsSegment, orig *GlyphsSegment) {
+	if len(seg.ruby) == 0 || !orig.rubyOverhang || len(seg.Glyphs) == 0 {
+		return
+	}
+	readingX := (orig.Width - orig.rubyWidth) * 0.5
+	noRightW := orig.Width + (seg.rubyX - readingX)
+	if restored := noRightW - seg.Width; restored > 0 {
+		seg.Width = noRightW
+		seg.Glyphs[len(seg.Glyphs)-1].XAdvance += restored
+	}
+}
+
+func lineBreakShapedSegments(allSegments, origSegments []GlyphsSegment, runes []rune, style TextStyleAttrs, maxWidth float32) ([]ShapedTextLine, bool) {
 	lineHeight := func(height float32) float32 {
 		if height <= 0 {
 			return style.FontSize
@@ -1130,17 +1846,28 @@ func lineBreakShapedSegments(allSegments []GlyphsSegment, style TextStyleAttrs, 
 		return height
 	}
 
+	maxLines := style.MaxLines
+	noSoftWrap := style.NoWrap || maxLines == 1
+	ellipsis := style.Overflow == TextOverflowEllipsis
+	var hasMoreAfter bool
+	var truncated bool
+
 	// break segments into lines
 	var lines []ShapedTextLine
 	{
 		var prevLineNo int
 		var widthAcc, height, readingEnd, previousRubyEm float32
 		var start int
-		for i := range allSegments {
+		var stoppedEarly bool
+		for i := 0; i < len(allSegments); i++ {
 			natural := allSegments[i]
 			var segment GlyphsSegment
+			var stopAfterAppend bool
+			var rewound bool
 			// A candidate is evaluated once here and, if it wraps, once at
-			// the new line start. Committed line prefixes are never revisited.
+			// the new line start. Committed line prefixes are only revisited
+			// when CJK kinsoku pulls trailing punctuation/brackets onto the
+			// next line.
 			for {
 				segment = natural
 				if natural.tabWidth > 0 {
@@ -1199,15 +1926,179 @@ func lineBreakShapedSegments(allSegments []GlyphsSegment, style TextStyleAttrs, 
 					}
 					segment.Width = natural.Width - (borrowLeft + borrowRight) + extraBefore
 				}
-				widthOverflow := i > start && maxWidth > 0 && segment.Width+widthAcc > maxWidth
+				isLastAllowed := maxLines > 0 && len(lines) == maxLines-1
 				forceLineBreak := i > start && segment.lineNo > prevLineNo
-				if widthOverflow || forceLineBreak {
+				widthOverflow := !noSoftWrap && i > start && maxWidth > 0 && segment.Width+widthAcc > maxWidth
+				if forceLineBreak {
 					lines = append(lines, ShapedTextLine{
 						Segments: allSegments[start:i], Width: widthAcc, Height: lineHeight(height),
 					})
+					if isLastAllowed {
+						hasMoreAfter = true
+						truncated = true
+						stoppedEarly = true
+						break
+					}
 					start = i
 					widthAcc, height, readingEnd, previousRubyEm = 0, 0, 0, 0
 					continue
+				}
+				if widthOverflow {
+					if isLastAllowed && ellipsis {
+						// Accumulate the overflowing segment onto the last allowed
+						// line so truncateLineWithEllipsis can cut inside it rather
+						// than leaving a half-empty line before a long word.
+						stopAfterAppend = true
+					} else {
+						// Phase A: for CJK/kinsoku segments, fit a kinsoku-legal
+						// prefix onto the current line before wrapping the tail.
+						if rem := maxWidth - widthAcc; rem > 0 && canSplitMidLine(&segment, runes) {
+							if head, tail, ok := splitSegmentAtWidthEx(segment, runes, rem, false); ok {
+								lineSegs := make([]GlyphsSegment, i-start+1)
+								copy(lineSegs, allSegments[start:i])
+								lineSegs[i-start] = head
+								lines = append(lines, ShapedTextLine{
+									Segments: lineSegs,
+									Width:    widthAcc + head.Width,
+									Height:   lineHeight(max(height, head.Height)),
+								})
+								if isLastAllowed {
+									hasMoreAfter = true
+									truncated = true
+									stoppedEarly = true
+									break
+								}
+								allSegments[i] = tail
+								natural = tail
+								start = i
+								widthAcc, height, readingEnd, previousRubyEm = 0, 0, 0, 0
+								continue
+							}
+						}
+
+						// Phase B: check UAX #14 / JIS X 4051 kinsoku rules across
+						// the segment boundary. ASCII/Latin bypasses via r < 0x2000.
+						prevR := segmentLastRune(&allSegments[i-1], runes)
+						nextR := segmentFirstRune(&segment, runes)
+						if kinsokuProhibitsBreak(prevR, nextR) {
+							pulledBack := false
+							for k := i - 1; k >= start; k-- {
+								if head, tail, ok := splitSegmentFromEndKinsoku(allSegments[k], runes); ok {
+									lineSegs := make([]GlyphsSegment, k-start+1)
+									copy(lineSegs, allSegments[start:k])
+									lineSegs[k-start] = head
+									var lineW, lineH float32
+									for j := range lineSegs {
+										lineW += lineSegs[j].Width
+										lineH = max(lineH, lineSegs[j].Height)
+									}
+									lines = append(lines, ShapedTextLine{
+										Segments: lineSegs,
+										Width:    lineW,
+										Height:   lineHeight(lineH),
+									})
+									if isLastAllowed {
+										hasMoreAfter = true
+										truncated = true
+										stoppedEarly = true
+										pulledBack = true
+										break
+									}
+									allSegments[k] = tail
+									for j := k + 1; j < i; j++ {
+										if origSegments[j].tabWidth > 0 || len(origSegments[j].ruby) > 0 {
+											allSegments[j] = origSegments[j]
+										}
+									}
+									start = k
+									widthAcc, height, readingEnd, previousRubyEm = 0, 0, 0, 0
+									i = k - 1
+									rewound = true
+									pulledBack = true
+									break
+								}
+								if k > start {
+									prevBefore := segmentLastRune(&allSegments[k-1], runes)
+									firstOfK := segmentFirstRune(&allSegments[k], runes)
+									if !kinsokuProhibitsBreak(prevBefore, firstOfK) {
+										undoRubyRightOverhang(&allSegments[k-1], &origSegments[k-1])
+										var lineW, lineH float32
+										for j := start; j < k; j++ {
+											lineW += allSegments[j].Width
+											lineH = max(lineH, allSegments[j].Height)
+										}
+										lines = append(lines, ShapedTextLine{
+											Segments: allSegments[start:k],
+											Width:    lineW,
+											Height:   lineHeight(lineH),
+										})
+										if isLastAllowed {
+											hasMoreAfter = true
+											truncated = true
+											stoppedEarly = true
+											pulledBack = true
+											break
+										}
+										for j := k; j < i; j++ {
+											if origSegments[j].tabWidth > 0 || len(origSegments[j].ruby) > 0 {
+												allSegments[j] = origSegments[j]
+											}
+										}
+										start = k
+										widthAcc, height, readingEnd, previousRubyEm = 0, 0, 0, 0
+										i = k - 1
+										rewound = true
+										pulledBack = true
+										break
+									}
+								}
+							}
+							if pulledBack {
+								break
+							}
+						}
+
+						lines = append(lines, ShapedTextLine{
+							Segments: allSegments[start:i], Width: widthAcc, Height: lineHeight(height),
+						})
+						if isLastAllowed {
+							hasMoreAfter = true
+							truncated = true
+							stoppedEarly = true
+							break
+						}
+						start = i
+						widthAcc, height, readingEnd, previousRubyEm = 0, 0, 0, 0
+						continue
+					}
+				}
+				// Emergency cluster-boundary wrap for a single non-ruby segment
+				// wider than maxWidth at the start of a fresh line (e.g. long
+				// identifiers, URLs, or unbroken CJK/RTL runs).
+				if i == start && !noSoftWrap && maxWidth > 0 && !(isLastAllowed && ellipsis) &&
+					len(segment.ruby) == 0 && !segment.isTab && len(segment.Glyphs) > 1 && segment.Width > maxWidth {
+					for !(isLastAllowed && ellipsis) && len(segment.Glyphs) > 1 && segment.Width > maxWidth {
+						head, tail, ok := splitSegmentAtWidthEx(segment, runes, maxWidth, true)
+						if !ok {
+							break
+						}
+						lines = append(lines, ShapedTextLine{
+							Segments: []GlyphsSegment{head},
+							Width:    head.Width,
+							Height:   lineHeight(head.Height),
+						})
+						if isLastAllowed {
+							hasMoreAfter = true
+							truncated = true
+							stoppedEarly = true
+							break
+						}
+						segment = tail
+						isLastAllowed = maxLines > 0 && len(lines) == maxLines-1
+					}
+					if stoppedEarly {
+						break
+					}
 				}
 				if len(segment.ruby) > 0 {
 					segment.rubyX = readingX - borrowLeft + extraBefore
@@ -1223,24 +2114,59 @@ func lineBreakShapedSegments(allSegments []GlyphsSegment, style TextStyleAttrs, 
 				}
 				break
 			}
+			if stoppedEarly {
+				break
+			}
+			if rewound {
+				continue
+			}
 			allSegments[i] = segment
 			widthAcc += segment.Width
 			height = max(height, segment.Height)
 			prevLineNo = segment.lineNo
+			if stopAfterAppend {
+				if i+1 < len(allSegments) {
+					hasMoreAfter = true
+				}
+				lines = append(lines, ShapedTextLine{
+					Segments: allSegments[start : i+1],
+					Width:    widthAcc,
+					Height:   lineHeight(height),
+				})
+				stoppedEarly = true
+				break
+			}
 		}
-		lines = append(lines, ShapedTextLine{
-			Segments: allSegments[start:],
-			Width:    widthAcc,
-			Height:   lineHeight(height),
-		})
-		if allSegments[len(allSegments)-1].EndsWithNewline {
+		if !stoppedEarly {
 			lines = append(lines, ShapedTextLine{
-				Height: lineHeight(height),
+				Segments: allSegments[start:],
+				Width:    widthAcc,
+				Height:   lineHeight(height),
 			})
+			if allSegments[len(allSegments)-1].EndsWithNewline && (maxLines <= 0 || len(lines) < maxLines) {
+				lines = append(lines, ShapedTextLine{
+					Height: lineHeight(height),
+				})
+			}
 		}
 	}
 
 	var baseDir = allSegments[0].Dir
+
+	// Truncate overflowing or line-capped lines in logical order before bidi
+	// reversal so ellipsis placement automatically mirrors for RTL paragraphs.
+	for i := range lines {
+		line := &lines[i]
+		isLast := i == len(lines)-1
+		overflowsWidth := maxWidth > 0 && line.Width > maxWidth
+		if ellipsis && (overflowsWidth || (isLast && hasMoreAfter)) {
+			truncateLineWithEllipsis(line, runes, style, baseDir, maxWidth)
+			truncated = true
+		} else if overflowsWidth {
+			truncated = true
+		}
+	}
+
 	var reverseDir = baseDir ^ 1 // flips the lower bit, and we only have two values, so
 
 	// reverse continuous reverse runs
@@ -1300,6 +2226,15 @@ func lineBreakShapedSegments(allSegments []GlyphsSegment, style TextStyleAttrs, 
 		if line.rubyTop > 0 {
 			line.Height = max(line.Height, baseHeight+line.rubyTop)
 		}
+		if style.LineHeight > 0 && !math.IsNaN(float64(style.LineHeight)) && !math.IsInf(float64(style.LineHeight), 0) {
+			line.Height *= style.LineHeight
+		}
+		if style.LineGap != 0 && !math.IsNaN(float64(style.LineGap)) && !math.IsInf(float64(style.LineGap), 0) {
+			line.Height += style.LineGap
+		}
+		if (style.LineHeight > 0 || style.LineGap != 0) && line.Height < line.lineEm {
+			line.Height = line.lineEm
+		}
 
 		stamps := make([]glyphStamp, 0, n)
 		runs := make([]GlyphRun, 0, n)
@@ -1320,10 +2255,7 @@ func lineBreakShapedSegments(allSegments []GlyphsSegment, style TextStyleAttrs, 
 					glyphEm = g.em
 					glyphShift = baselineShiftY(lineEm, glyphEm)
 				}
-				paintCluster := g.Cluster
-				if g.em > 0 {
-					paintCluster = g.styleCluster
-				}
+				paintCluster := g.styleCluster
 				stamps = append(stamps, glyphStamp{Advance: g.XAdvance, Cluster: paintCluster})
 				runs = append(runs, GlyphRun{
 					Rect:        Rect{Origin: Vec2{x, line.rubyTop}, Size: Vec2{g.XAdvance, glyphEm}},
@@ -1358,7 +2290,440 @@ func lineBreakShapedSegments(allSegments []GlyphsSegment, style TextStyleAttrs, 
 		line.maxEm = maxEm + line.rubyTop
 	}
 
-	return lines
+	return lines, truncated
+}
+
+type ltrGlyphUnit struct {
+	glyphStart int
+	glyphEnd   int
+	firstRune  rune
+	lastRune   rune
+	width      float32
+}
+
+func collectLTRGlyphUnits(seg *GlyphsSegment, runes []rune, buf []ltrGlyphUnit) []ltrGlyphUnit {
+	units := buf[:0]
+	gn := len(seg.Glyphs)
+	for gi := 0; gi < gn; {
+		c0 := int(seg.Glyphs[gi].Cluster)
+		gEnd := c0 + 1
+		if c0 >= 0 && c0 < len(runes) {
+			gEnd = NextGraphemeEnd(runes, c0)
+		}
+		uStart := gi
+		var unitW float32
+		for gi < gn {
+			c := int(seg.Glyphs[gi].Cluster)
+			if c != c0 && (c < c0 || c >= gEnd) {
+				break
+			}
+			unitW += seg.Glyphs[gi].XAdvance
+			gi++
+		}
+		var firstR, lastR rune
+		if c0 >= 0 && c0 < len(runes) {
+			firstR = runes[c0]
+			lastIdx := min(gEnd, len(runes)) - 1
+			if lastIdx >= c0 {
+				lastR = runes[lastIdx]
+			} else {
+				lastR = firstR
+			}
+		}
+		units = append(units, ltrGlyphUnit{
+			glyphStart: uStart,
+			glyphEnd:   gi,
+			firstRune:  firstR,
+			lastRune:   lastR,
+			width:      unitW,
+		})
+	}
+	return units
+}
+
+func splitLTRSegmentAtGlyph(seg GlyphsSegment, split int, headW float32) (head, tail GlyphsSegment) {
+	splitRune := int(seg.Glyphs[split].Cluster)
+	head = seg
+	head.Glyphs = seg.Glyphs[:split]
+	head.Width = headW
+	head.EndsWithNewline = false
+	head.runeStart = seg.runeStart
+	head.runeEnd = splitRune
+	head.rubyTailRoom = 0
+
+	tail = seg
+	tail.Glyphs = seg.Glyphs[split:]
+	tail.Width = 0
+	for j := range tail.Glyphs {
+		tail.Width += tail.Glyphs[j].XAdvance
+	}
+	tail.EndsWithNewline = seg.EndsWithNewline
+	tail.runeStart = splitRune
+	tail.runeEnd = seg.runeEnd
+	tail.rubyHeadRoom = 0
+	return head, tail
+}
+
+// splitSegmentAtWidthEx splits a single non-ruby, non-tab segment at a
+// HarfBuzz/Unicode grapheme cluster boundary that respects CJK kinsoku rules.
+// When forceProgress is true (line-start emergency wrap), at least one cluster
+// is kept in head even if no kinsoku-legal split fits in maxWidth.
+func splitSegmentAtWidthEx(seg GlyphsSegment, runes []rune, maxWidth float32, forceProgress bool) (head, tail GlyphsSegment, didSplit bool) {
+	gn := len(seg.Glyphs)
+	if gn <= 1 {
+		return seg, GlyphsSegment{}, false
+	}
+	if seg.Dir == RTL {
+		gi := gn - 1
+		var headW float32
+		split := gn
+		for gi >= 0 {
+			c0 := int(seg.Glyphs[gi].Cluster)
+			gEnd := c0 + 1
+			if c0 >= 0 && c0 < len(runes) {
+				gEnd = NextGraphemeEnd(runes, c0)
+			}
+			var unitW float32
+			for gi >= 0 {
+				c := int(seg.Glyphs[gi].Cluster)
+				if c != c0 && (c < c0 || c >= gEnd) {
+					break
+				}
+				unitW += seg.Glyphs[gi].XAdvance
+				gi--
+			}
+			unitStart := gi + 1
+			if (split == gn && forceProgress) || headW+unitW <= maxWidth {
+				split = unitStart
+				headW += unitW
+			} else {
+				break
+			}
+		}
+		if split <= 0 || split >= gn {
+			return seg, GlyphsSegment{}, false
+		}
+		// Never split off a solitary zero-width trailing '\n' onto its own line.
+		if split == 1 {
+			if c := int(seg.Glyphs[0].Cluster); c >= 0 && c < len(runes) && runes[c] == '\n' {
+				return seg, GlyphsSegment{}, false
+			}
+		}
+		splitRune := int(seg.Glyphs[split-1].Cluster)
+		head = seg
+		head.Glyphs = seg.Glyphs[split:]
+		head.Width = headW
+		head.EndsWithNewline = false
+		head.runeStart = seg.runeStart
+		head.runeEnd = splitRune
+
+		tail = seg
+		tail.Glyphs = seg.Glyphs[:split]
+		tail.Width = 0
+		for j := range tail.Glyphs {
+			tail.Width += tail.Glyphs[j].XAdvance
+		}
+		tail.EndsWithNewline = seg.EndsWithNewline
+		tail.runeStart = splitRune
+		tail.runeEnd = seg.runeEnd
+		return head, tail, true
+	}
+
+	// LTR: glyphs are in logical left-to-right order.
+	var unitBuf [64]ltrGlyphUnit
+	units := collectLTRGlyphUnits(&seg, runes, unitBuf[:0])
+	if len(units) <= 1 {
+		return seg, GlyphsSegment{}, false
+	}
+
+	var headW float32
+	splitIdx := 0
+	for k := range units {
+		if (splitIdx == 0 && forceProgress) || headW+units[k].width <= maxWidth {
+			splitIdx = k + 1
+			headW += units[k].width
+		} else {
+			break
+		}
+	}
+	if splitIdx <= 0 || splitIdx >= len(units) {
+		return seg, GlyphsSegment{}, false
+	}
+	// Never split off a solitary zero-width trailing '\n' onto its own line.
+	if splitIdx == len(units)-1 && units[splitIdx].firstRune == '\n' {
+		return seg, GlyphsSegment{}, false
+	}
+
+	// Respect CJK kinsoku prohibition at the candidate split point.
+	cand := splitIdx
+	candW := headW
+	for cand > 0 && kinsokuProhibitsBreak(units[cand-1].lastRune, units[cand].firstRune) {
+		cand--
+		candW -= units[cand].width
+	}
+	if cand > 0 {
+		splitIdx = cand
+		headW = candW
+	} else if !forceProgress {
+		return seg, GlyphsSegment{}, false
+	}
+
+	head, tail = splitLTRSegmentAtGlyph(seg, units[splitIdx].glyphStart, headW)
+	return head, tail, true
+}
+
+// splitSegmentFromEndKinsoku finds the rightmost kinsoku-legal split inside a
+// CJK/kinsoku segment so trailing punctuation or an opening bracket can pull
+// the minimal preceding grapheme(s) onto the next line.
+func splitSegmentFromEndKinsoku(seg GlyphsSegment, runes []rune) (head, tail GlyphsSegment, didSplit bool) {
+	if !canSplitMidLine(&seg, runes) {
+		return seg, GlyphsSegment{}, false
+	}
+	var unitBuf [64]ltrGlyphUnit
+	units := collectLTRGlyphUnits(&seg, runes, unitBuf[:0])
+	if len(units) <= 1 {
+		return seg, GlyphsSegment{}, false
+	}
+	for cand := len(units) - 1; cand > 0; cand-- {
+		if !kinsokuProhibitsBreak(units[cand-1].lastRune, units[cand].firstRune) {
+			var headW float32
+			for k := 0; k < cand; k++ {
+				headW += units[k].width
+			}
+			head, tail = splitLTRSegmentAtGlyph(seg, units[cand].glyphStart, headW)
+			return head, tail, true
+		}
+	}
+	return seg, GlyphsSegment{}, false
+}
+
+func makeEllipsisSegment(style TextStyleAttrs, baseDir Direction) GlyphsSegment {
+	ids, primary := style.fontFamilies.resolve(style.FontAspect)
+	if primary == 0 {
+		primary, _ = findMatchingFontAndGlyph(' ', ids, style.FontAspect)
+	}
+	ellFont, ellGid := findMatchingFontAndGlyph('\u2026', ids, style.FontAspect)
+	return shapeEllipsisSegment(style, baseDir, ellFont, ellGid, primary)
+}
+
+func shapeEllipsisSegment(style TextStyleAttrs, baseDir Direction, ellFont FontId, ellGid GlyphId, primary FontId) GlyphsSegment {
+	if ellFont != 0 && ellGid != 0 {
+		props := GlyphSegmentProps{
+			font:    ellFont,
+			metrics: primary,
+			size:    style.FontSize,
+			sc:      language.Common,
+			Dir:     baseDir,
+		}
+		seg := shapeSegment(props, []rune{'\u2026'}, 0, 1)
+		seg.Dir = baseDir
+		return seg
+	}
+	dots := []rune("...")
+	segs := produceShapedSegments(dots, []Direction{baseDir, baseDir, baseDir}, style, nil)
+	if len(segs) == 0 {
+		return GlyphsSegment{GlyphSegmentProps: GlyphSegmentProps{size: style.FontSize, Dir: baseDir}}
+	}
+	seg := segs[0]
+	for k := 1; k < len(segs); k++ {
+		seg.Glyphs = append(seg.Glyphs, segs[k].Glyphs...)
+		seg.Width += segs[k].Width
+		seg.Height = max(seg.Height, segs[k].Height)
+	}
+	seg.Dir = baseDir
+	return seg
+}
+
+func prevGraphemeStart(runes []rune, lo, cur int) int {
+	p := lo
+	for p < cur {
+		next := NextGraphemeEnd(runes, p)
+		if next >= cur {
+			return p
+		}
+		p = next
+	}
+	return lo
+}
+
+func truncateLineWithEllipsis(line *ShapedTextLine, runes []rune, style TextStyleAttrs, baseDir Direction, maxWidth float32) {
+	ellSeg := makeEllipsisSegment(style, baseDir)
+	if maxWidth > 0 && ellSeg.Width > maxWidth {
+		line.Segments = nil
+		line.Width = 0
+		return
+	}
+
+	// Copy segment slice without mutating the unwrapped cache and strip any
+	// trailing '\n' glyph (zero advance) before computing kept content.
+	src := line.Segments
+	if n := len(src); n > 0 && src[n-1].EndsWithNewline {
+		last := src[n-1]
+		if gn := len(last.Glyphs); gn > 0 {
+			// Logical last glyph is last for LTR, first for RTL.
+			dropIdx := gn - 1
+			if last.Dir == RTL {
+				dropIdx = 0
+			}
+			if c := int(last.Glyphs[dropIdx].Cluster); c >= 0 && c < len(runes) && runes[c] == '\n' {
+				trimmed := slices.Clone(last.Glyphs)
+				trimmed = slices.Delete(trimmed, dropIdx, dropIdx+1)
+				last.Glyphs = trimmed
+				last.EndsWithNewline = false
+				if last.runeEnd > last.runeStart && runes[last.runeEnd-1] == '\n' {
+					last.runeEnd--
+				}
+				srcCopy := slices.Clone(src)
+				if len(last.Glyphs) == 0 {
+					srcCopy = srcCopy[:n-1]
+				} else {
+					srcCopy[n-1] = last
+				}
+				src = srcCopy
+			}
+		}
+	}
+
+	budget := float32(math.MaxFloat32)
+	if maxWidth > 0 {
+		budget = maxWidth - ellSeg.Width
+	}
+
+	kept := make([]GlyphsSegment, 0, len(src)+1)
+	var accW float32
+
+	for _, seg := range src {
+		if accW+seg.Width <= budget {
+			kept = append(kept, seg)
+			accW += seg.Width
+			continue
+		}
+		rem := budget - accW
+		// Ruby annotations are atomic; tabs are trimmed before ellipsis anyway.
+		if rem <= 0 || len(seg.ruby) > 0 || seg.isTab || len(seg.Glyphs) == 0 {
+			break
+		}
+
+		// Group glyphs in logical cluster order (0..n-1 for LTR, n-1..0 for RTL).
+		type clusterRun struct {
+			start, end int
+			width      float32
+		}
+		var clusters []clusterRun
+		gn := len(seg.Glyphs)
+		step := 1
+		gi := 0
+		if seg.Dir == RTL {
+			gi = gn - 1
+			step = -1
+		}
+		for k := 0; k < gn; k++ {
+			gl := &seg.Glyphs[gi]
+			c := int(gl.Cluster)
+			if len(clusters) > 0 && clusters[len(clusters)-1].start == c {
+				clusters[len(clusters)-1].width += gl.XAdvance
+			} else {
+				clusters = append(clusters, clusterRun{start: c, width: gl.XAdvance})
+			}
+			gi += step
+		}
+		segEnd := seg.runeEnd
+		if segEnd <= seg.runeStart {
+			segEnd = len(runes)
+		}
+		for k := range clusters {
+			if k+1 < len(clusters) {
+				clusters[k].end = clusters[k+1].start
+			} else {
+				clusters[k].end = segEnd
+			}
+		}
+		// Merge adjacent clusters that belong to the same Unicode grapheme cluster
+		// (e.g. combining marks, ZWJ emoji, regional indicators).
+		merged := clusters[:0]
+		for _, cl := range clusters {
+			if len(merged) > 0 && cl.start < NextGraphemeEnd(runes, merged[len(merged)-1].start) {
+				merged[len(merged)-1].end = max(merged[len(merged)-1].end, cl.end)
+				merged[len(merged)-1].width += cl.width
+			} else {
+				merged = append(merged, cl)
+			}
+		}
+		clusters = merged
+
+		segStart := seg.runeStart
+		cutCluster := segStart
+		var cutW float32
+		for _, cl := range clusters {
+			if cutW+cl.width <= rem {
+				cutW += cl.width
+				cutCluster = cl.end
+				continue
+			}
+			// If a multi-grapheme ligature (e.g. "fi") overflows, probe
+			// grapheme boundaries inside it to allow clean un-ligation.
+			gEnd := NextGraphemeEnd(runes, cl.start)
+			if gEnd < cl.end {
+				for cand := gEnd; cand < cl.end; cand = NextGraphemeEnd(runes, cand) {
+					trial := shapeSegment(seg.GlyphSegmentProps, runes, segStart, cand-segStart)
+					if trial.Width <= rem {
+						cutCluster = cand
+					} else {
+						break
+					}
+				}
+			}
+			break
+		}
+
+		if cutCluster > segStart {
+			tail := shapeSegment(seg.GlyphSegmentProps, runes, segStart, cutCluster-segStart)
+			for tail.Width > rem && cutCluster > segStart {
+				cutCluster = prevGraphemeStart(runes, segStart, cutCluster)
+				if cutCluster <= segStart {
+					break
+				}
+				tail = shapeSegment(seg.GlyphSegmentProps, runes, segStart, cutCluster-segStart)
+			}
+			if cutCluster > segStart && tail.Width <= rem {
+				kept = append(kept, tail)
+				accW += tail.Width
+			}
+		}
+		break
+	}
+
+	// Trim trailing whitespace before ellipsis unless the line is whitespace-only.
+	hasNonSpace := false
+	for i := range kept {
+		if !kept[i].isSpace && !kept[i].isTab {
+			hasNonSpace = true
+			break
+		}
+	}
+	if hasNonSpace {
+		for len(kept) > 0 && (kept[len(kept)-1].isSpace || kept[len(kept)-1].isTab) {
+			accW -= kept[len(kept)-1].Width
+			kept = kept[:len(kept)-1]
+		}
+	}
+
+	cutRune := 0
+	if n := len(kept); n > 0 {
+		cutRune = kept[n-1].runeEnd
+	}
+	ellSeg.runeStart = cutRune
+	ellSeg.runeEnd = cutRune
+	for j := range ellSeg.Glyphs {
+		ellSeg.Glyphs[j].Cluster = int32(cutRune)
+		ellSeg.Glyphs[j].styleCluster = -1
+	}
+
+	kept = append(kept, ellSeg)
+	accW += ellSeg.Width
+	line.Segments = kept
+	line.Width = accW
+	line.Height = max(line.Height, ellSeg.Height)
 }
 
 type Direction byte
@@ -1384,9 +2749,19 @@ func isSpace(ch rune) bool {
 }
 
 type ShapedText struct {
-	Runes   []rune
-	BaseDir Direction
-	Lines   []ShapedTextLine
+	Runes     []rune
+	BaseDir   Direction
+	Lines     []ShapedTextLine
+	Truncated bool // true if any line or content was omitted or ellipsized
+}
+
+// BlockPadTop returns the symmetric vertical descender padding applied by
+// ShapedTextLayout's block container (0 when shaped has no lines).
+func (s ShapedText) BlockPadTop() float32 {
+	if n := len(s.Lines); n > 0 {
+		return s.Lines[n-1].descenderPad
+	}
+	return 0
 }
 
 type ShapedTextLine struct {
@@ -1455,6 +2830,16 @@ func ShapeTextMax(text string, style TextStyleAttrs, maxWidth float32, spans ...
 	return shapeTextMaxFlat(text, style, maxWidth, flat)
 }
 
+// ShapeTextMaxResolved shapes text using pre-resolved StyleSpans (e.g. from
+// ResolveTextSpans with hover state applied).
+func ShapeTextMaxResolved(text string, style TextStyleAttrs, maxWidth float32, spans ...StyleSpan) ShapedText {
+	var flat []StyleSpan
+	if len(spans) > 0 {
+		flat = effectiveSpans(style, spans, utf8.RuneCountInString(text))
+	}
+	return shapeTextMaxFlat(text, style, maxWidth, flat)
+}
+
 // shapeTextMaxFlat is ShapeTextMax after span resolution: flat must be
 // flattened (effectiveSpans output — sorted, disjoint, full styles). Text
 // resolves spans once and shares the result between shaping and layout.
@@ -1474,6 +2859,9 @@ func shapeTextMaxFlat(text string, style TextStyleAttrs, maxWidth float32, flat 
 	uKey := hashUnwrappedShapeKey(text, style, flat)
 	wPx := wrapWidthDevicePx(maxWidth)
 	wKey := hashWrapKey(uKey, wPx)
+	if style.MaxLines > 0 || style.Overflow != TextOverflowClip || style.NoWrap || style.LineHeight != 0 || style.LineGap != 0 {
+		wKey = hashWrapPolicyKey(wKey, style.MaxLines, style.Overflow, style.NoWrap, style.LineHeight, style.LineGap)
+	}
 
 	if cached, ok := res.shapeCache.Get(wKey); ok {
 		ShapeStats.Hits++
@@ -1507,10 +2895,12 @@ func wrapUnwrapped(u unwrappedShaped, style TextStyleAttrs, maxWidth float32) Sh
 	// lineBreakShapedSegments reverses RTL runs in place on the segment
 	// slice. Clone so the unwrapped cache keeps logical order.
 	segs := slices.Clone(u.Segments)
+	lines, truncated := lineBreakShapedSegments(segs, u.Segments, u.Runes, style, maxWidth)
 	return ShapedText{
-		Runes:   u.Runes,
-		BaseDir: u.BaseDir,
-		Lines:   lineBreakShapedSegments(segs, style, maxWidth),
+		Runes:     u.Runes,
+		BaseDir:   u.BaseDir,
+		Lines:     lines,
+		Truncated: truncated,
 	}
 }
 
@@ -1539,6 +2929,18 @@ func hashWrapKey(shapeKey uint64, widthPx int) uint64 {
 	d.Reset()
 	Hash(&d, &shapeKey)
 	Hash(&d, &widthPx)
+	return d.Sum64()
+}
+
+func hashWrapPolicyKey(wrapKey uint64, maxLines int, overflow TextOverflow, noWrap bool, lineHeight, lineGap float32) uint64 {
+	var d xxhash.Digest
+	d.Reset()
+	Hash(&d, &wrapKey)
+	Hash(&d, &maxLines)
+	Hash(&d, &overflow)
+	Hash(&d, &noWrap)
+	Hash(&d, &lineHeight)
+	Hash(&d, &lineGap)
 	return d.Sum64()
 }
 

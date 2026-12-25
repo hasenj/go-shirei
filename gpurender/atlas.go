@@ -17,10 +17,13 @@ const (
 )
 
 const (
-	texFill       int32 = 0
-	texGlyph      int32 = 1
-	texColorGlyph int32 = 2
-	texImage      int32 = 3
+	texFill        int32 = 0
+	texGlyph       int32 = 1
+	texColorGlyph  int32 = 2
+	texImage       int32 = 3
+	texFillRadial  int32 = 4
+	texGlyphRadial int32 = 5
+	texDashCorner  int32 = 6
 )
 
 type atlasSlot struct {
@@ -28,9 +31,9 @@ type atlasSlot struct {
 	u, v, uw, vh float32
 }
 
-// stroke 0 = fill quarter-disk; otherwise an inside-stroke ring.
+// sH == 0 && sV == 0 = fill quarter-disk; otherwise an inside-stroke ring.
 type cornerStampKey struct {
-	rad, stroke uint16
+	rad, sH, sV uint16
 }
 
 type shelfAtlas struct {
@@ -86,6 +89,7 @@ type gpuCache struct {
 	glyph       map[shirei.GlyphKey]atlasSlot
 	color       map[shirei.GlyphKey]atlasSlot
 	corner      map[cornerStampKey]atlasSlot
+	circle      map[uint16]atlasSlot
 	image       map[shirei.ImageId]gpuImg // last uploaded stamp
 	failed      bool
 	upload      int
@@ -98,6 +102,7 @@ func (c *gpuCache) init() {
 	c.glyph = make(map[shirei.GlyphKey]atlasSlot)
 	c.color = make(map[shirei.GlyphKey]atlasSlot)
 	c.corner = make(map[cornerStampKey]atlasSlot)
+	c.circle = make(map[uint16]atlasSlot)
 	c.image = make(map[shirei.ImageId]gpuImg)
 }
 
@@ -113,6 +118,7 @@ func (c *gpuCache) resetAtlases() {
 	clear(c.glyph)
 	clear(c.color)
 	clear(c.corner)
+	clear(c.circle)
 	gpuResetAtlases()
 }
 
@@ -125,20 +131,20 @@ func (c *gpuCache) evict(keys []shirei.GlyphKey) {
 
 var gpu gpuCache
 
-func packCorner(rad, stroke int) (atlasSlot, bool) {
-	if rad <= 0 || rad > 65535 || stroke < 0 || stroke > 65535 {
+func packCorner(rad, sH, sV int) (atlasSlot, bool) {
+	if rad <= 0 || rad > 65535 || sH < 0 || sV < 0 || sH > 65535 || sV > 65535 {
 		return atlasSlot{}, false
 	}
-	key := cornerStampKey{uint16(rad), uint16(stroke)}
+	key := cornerStampKey{uint16(rad), uint16(sH), uint16(sV)}
 	if s, ok := gpu.corner[key]; ok {
 		return s, true
 	}
 	var pix []byte
 	var dim int
-	if stroke == 0 {
+	if sH == 0 && sV == 0 {
 		pix, dim = shirei.CornerFillCoverage(rad)
 	} else {
-		pix, dim = shirei.CornerBorderCoverage(rad, stroke)
+		pix, dim = shirei.CornerBorderCoverage2(rad, sH, sV)
 	}
 	if pix == nil || dim <= 0 {
 		return atlasSlot{}, false
@@ -152,6 +158,31 @@ func packCorner(rad, stroke int) (atlasSlot, bool) {
 		return atlasSlot{}, false
 	}
 	gpu.corner[key] = slot
+	gpu.upload += dim * dim
+	return slot, true
+}
+
+func packCircle(d int) (atlasSlot, bool) {
+	if d <= 0 || d > 65535 {
+		return atlasSlot{}, false
+	}
+	key := uint16(d)
+	if s, ok := gpu.circle[key]; ok {
+		return s, true
+	}
+	pix, dim := shirei.CircleCoverage(d)
+	if pix == nil || dim <= 0 {
+		return atlasSlot{}, false
+	}
+	ax, ay, ok := gpu.glyphs.alloc(dim, dim)
+	if !ok {
+		return atlasSlot{}, false
+	}
+	slot := slotUV(ax, ay, dim, dim, glyphAtlasW, glyphAtlasH)
+	if !gpuUploadR8(slot.x, slot.y, dim, dim, dim, pix) {
+		return atlasSlot{}, false
+	}
+	gpu.circle[key] = slot
 	gpu.upload += dim * dim
 	return slot, true
 }
@@ -215,7 +246,7 @@ func ensureImage(id shirei.ImageId, data *shirei.ImageData) bool {
 		return true
 	}
 	dst := scratchRGBA(w * h * 4)
-	premulImageRGBA(src, dst)
+	copyImageRGBA(src, dst)
 	if !gpuImageSet(uint32(id), w, h, w*4, dst) {
 		return false
 	}
@@ -247,35 +278,20 @@ func bgraPremulToRGBA(src []byte, stride, w, h int, dst []byte) {
 	}
 }
 
-func premulImageRGBA(src *image.RGBA, dst []byte) {
+// copyImageRGBA copies already-premultiplied *image.RGBA pixels into tightly
+// packed RGBA rows for GPU texture upload (without double-premultiplying).
+func copyImageRGBA(src *image.RGBA, dst []byte) {
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
 	rowBytes := w * 4
 	base := src.PixOffset(b.Min.X, b.Min.Y)
-	pix := src.Pix
+	if src.Stride == rowBytes && base == 0 && len(src.Pix) >= h*rowBytes {
+		copy(dst[:h*rowBytes], src.Pix[:h*rowBytes])
+		return
+	}
 	for y := 0; y < h; y++ {
 		si := base + y*src.Stride
 		di := y * rowBytes
-		srcRow := pix[si : si+rowBytes]
-		dstRow := dst[di : di+rowBytes]
-		for i := 0; i < rowBytes; i += 4 {
-			a := uint32(srcRow[i+3])
-			if a == 255 {
-				dstRow[i+0] = srcRow[i+0]
-				dstRow[i+1] = srcRow[i+1]
-				dstRow[i+2] = srcRow[i+2]
-				dstRow[i+3] = 255
-			} else if a == 0 {
-				dstRow[i+0] = 0
-				dstRow[i+1] = 0
-				dstRow[i+2] = 0
-				dstRow[i+3] = 0
-			} else {
-				dstRow[i+0] = byte(uint32(srcRow[i+0]) * a / 255)
-				dstRow[i+1] = byte(uint32(srcRow[i+1]) * a / 255)
-				dstRow[i+2] = byte(uint32(srcRow[i+2]) * a / 255)
-				dstRow[i+3] = byte(a)
-			}
-		}
+		copy(dst[di:di+rowBytes], src.Pix[si:si+rowBytes])
 	}
 }

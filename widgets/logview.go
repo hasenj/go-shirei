@@ -131,7 +131,7 @@ func logView(ring *TextRing, attrs TextStyleAttrs, listKey any, probe *LogViewPr
 			}
 			shaped := shapeLine(idx, width)
 			rowHeight := itemHeight(idx, width)
-			Container(Attrs(Pad2(vpad, 0), Expand, Grow(1), MaxWidth(width)), func() {
+			Container(Attrs(Pad2(vpad, 0), Expand, Grow(1), MaxWidth(width), Cursor(CursorText)), func() {
 				rowHovered := IsHovered()
 				btnHovered := false
 
@@ -142,7 +142,7 @@ func logView(ring *TextRing, attrs TextStyleAttrs, listKey any, probe *LogViewPr
 					btnSize := attrs.FontSize + 8
 					btnY := (rowHeight - btnSize) / 2
 					ContainerWithKey(logCopyBtn(0), Attrs(NoAnimate, FloatVec(Vec2{width - btnSize - 2, btnY}),
-						FixSize(btnSize, btnSize), Center, Corners(3),
+						FixSize(btnSize, btnSize), Center, Corners(3), Cursor(CursorPointer),
 						BackgroundVec(style.CopyBackground)), func() {
 						btnHovered = IsHovered()
 						if btnHovered {
@@ -151,36 +151,14 @@ func logView(ring *TextRing, attrs TextStyleAttrs, listKey any, probe *LogViewPr
 						if PressAction() {
 							RequestTextCopy(ring.Line(idx))
 						}
-						Icon(SymCopy, FontSize(attrs.FontSize), TextColorVec(style.CopyText))
+						Icon(IcoCopy, FontSize(attrs.FontSize), TextColorVec(style.CopyText))
 					})
 				}
 
 				if rowHovered && !btnHovered {
 					sel.Hit(idx, shaped)
 				}
-				selFrom, selTo := sel.LineRange(idx, len(shaped.Runes))
-
-				// Inter-row padding selection glue (wrap + vpad) — LogView layout
-				// detail on top of the pure LineSelection range.
-				if from, to := sel.Ordered(); from != to && len(shaped.Lines) > 0 {
-					lastLine := &shaped.Lines[len(shaped.Lines)-1]
-					if idx > from.Line && idx <= to.Line && selTo > 0 {
-						w := SelectedPrefixWidth(shaped, selTo)
-						Element(Attrs(NoAnimate, FloatVec(Vec2{}), FixSize(w, vpad), BackgroundVec(style.Selection)))
-					}
-					if idx >= from.Line && idx < to.Line {
-						lastLeading := lastLine.Height - attrs.FontSize
-						var blockH f32
-						for li := range shaped.Lines {
-							blockH += shaped.Lines[li].Height
-						}
-						blockH = max(blockH-lastLeading, attrs.FontSize)
-						Element(Attrs(NoAnimate, FloatVec(Vec2{0, vpad + blockH}),
-							FixSize(lastLine.Width, vpad+lastLeading), BackgroundVec(style.Selection)))
-					}
-				}
-
-				ShapedTextLayoutStyled(shaped, attrs, selFrom, selTo, style.Selection)
+				drawLineSelectionRow(idx, shaped, sel, attrs, vpad, style.Selection)
 			})
 		}
 

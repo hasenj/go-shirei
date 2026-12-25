@@ -20,8 +20,9 @@ func imeFocusIn()                                     {}
 func imeFocusOut()                                    {}
 func imeProcessKey(xproto.Keycode, uint16, bool) bool { return false }
 func drainIMESignals()                                {}
-func updateIMECursor()                                {}
-func imeComposing() bool                              { return false }
+func updateIMECursor()                   {}
+func imeInvalidateCursor(*windowState)   {}
+func imeComposing() bool                 { return false }
 func commitIMEBeforeClick()                           {}
 
 func appendPendingText(s string) {

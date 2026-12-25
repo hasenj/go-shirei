@@ -323,7 +323,7 @@ func Toolbar(matchCount int) {
 			sampleAttrs.MinWidth = 440
 			sampleAttrs.MaxWidth = 640
 			TextInputExt(&appData.sample, sampleAttrs) // auto-focuses on launch
-			if Button(SymShuffle, "Shuffle") {
+			if Button(IcoShuffle, "Shuffle") {
 				appData.sample = randomSample()
 			}
 			Filler(1)
@@ -337,7 +337,7 @@ func Toolbar(matchCount int) {
 			filterAttrs.NoAutoFocus = true
 			TextInputExt(&filter, filterAttrs)
 			if filter != "" {
-				if CtrlButton(SymCancel, "", true) {
+				if CtrlButton(IcoX, "", true) {
 					filter = ""
 				}
 			}
@@ -458,7 +458,7 @@ func FontCard(fam *FontFamily, ch f32) {
 func CopyBadge(copied bool) {
 	if copied {
 		Container(Attrs(Row, CrossMid, Gap(3), Pad2(2, 6), Corners(4), BackgroundVec(CurrentColorScheme.List.Selected.Background), AmendTextStyle(TextColorVec(CurrentColorScheme.List.Selected.Text)), NoAnimate), func() {
-			Icon(TypTick, FontSize(12))
+			Icon(IcoCheck, FontSize(12))
 			Label("Copied", FontSize(10), FontWeight(WeightMedium))
 		})
 		return
@@ -468,7 +468,7 @@ func CopyBadge(copied bool) {
 		if IsHovered() {
 			clr = CurrentColorScheme.FocusRing // brighten when the cursor is on the glyph
 		}
-		Icon(SymCopy, FontSize(15), TextColorVec(clr))
+		Icon(IcoCopy, FontSize(15), TextColorVec(clr))
 	})
 }
 

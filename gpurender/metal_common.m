@@ -34,6 +34,9 @@ enum {
 	kTexGlyph = 1,
 	kTexColorGlyph = 2,
 	kTexImage = 3,
+	kTexFillRadial = 4,
+	kTexGlyphRadial = 5,
+	kTexDashCorner = 6,
 };
 
 #define GLYPH_ATLAS_W 2048
@@ -63,12 +66,13 @@ int64_t metal_now_ns(void) {
 static const char *kShaderSrc =
 	"#include <metal_stdlib>\n"
 	"using namespace metal;\n"
-	"struct Quad { float4 dst; float4 uv; float4 color; float4 color2; };\n"
+	"struct Quad { float4 dst; float4 uv; float4 color; float4 color2; float4 param; };\n"
 	"struct Uni { float2 viewport; };\n"
 	"struct VOut {\n"
 	"    float4 position [[position]];\n"
 	"    float4 color;\n"
 	"    float4 color2;\n"
+	"    float4 param;\n"
 	"    float2 uv;\n"
 	"    float2 corner;\n"
 	"};\n"
@@ -86,6 +90,7 @@ static const char *kShaderSrc =
 	"    o.position = float4(ndc, 0.0, 1.0);\n"
 	"    o.color = q.color;\n"
 	"    o.color2 = q.color2;\n"
+	"    o.param = q.param;\n"
 	"    o.uv = q.uv.xy + c * q.uv.zw;\n"
 	"    o.corner = c;\n"
 	"    return o;\n"
@@ -117,13 +122,56 @@ static const char *kShaderSrc =
 	"                        constant ClipUni &clip [[buffer(3)]]) {\n"
 	"    float4 outc;\n"
 	"    if (mode == 0) {\n"
-	"        float4 c = mix(in.color, in.color2, in.corner.y);\n"
+	"        float t = saturate(in.param.x + in.corner.x * in.param.y + in.corner.y * in.param.z);\n"
+	"        float4 c = mix(in.color, in.color2, t);\n"
 	"        outc = float4(c.rgb * c.a, c.a);\n"
 	"    } else if (mode == 1) {\n"
 	"        float cov = tex.sample(samp, in.uv).r;\n"
-	"        float4 c = mix(in.color, in.color2, in.corner.y);\n"
+	"        float t = saturate(in.param.x + in.corner.x * in.param.y + in.corner.y * in.param.z);\n"
+	"        float4 c = mix(in.color, in.color2, t);\n"
 	"        float a = c.a * cov;\n"
 	"        outc = float4(c.rgb * a, a);\n"
+	"    } else if (mode == 6) {\n"
+	"        float t = saturate(length(in.param.xy + in.corner * in.param.zw));\n"
+	"        float4 c = mix(in.color, in.color2, t);\n"
+	"        outc = float4(c.rgb * c.a, c.a);\n"
+	"    } else if (mode == 7) {\n"
+	"        float cov = tex.sample(samp, in.uv).r;\n"
+	"        float t = saturate(length(in.param.xy + in.corner * in.param.zw));\n"
+	"        float4 c = mix(in.color, in.color2, t);\n"
+	"        float a = c.a * cov;\n"
+	"        outc = float4(c.rgb * a, a);\n"
+	"    } else if (mode == 8) {\n"
+	"        float2 p = in.uv;\n"
+	"        float rad = in.color2.x;\n"
+	"        float sH = in.color2.y;\n"
+	"        float sV = in.color2.z;\n"
+	"        float startPhase = in.color2.w;\n"
+	"        float dashLen = in.param.x;\n"
+	"        float gapLen = in.param.y;\n"
+	"        float signedRMid = in.param.z;\n"
+	"        float covOut = saturate(0.5 - (length(p) - rad));\n"
+	"        float rx = max(0.0, rad - sH);\n"
+	"        float ry = max(0.0, rad - sV);\n"
+	"        float covIn = 1.0;\n"
+	"        if (rx > 0.0 && ry > 0.0) {\n"
+	"            float2 ab = float2(rx, ry);\n"
+	"            float k0 = length(p / ab);\n"
+	"            float k1 = length(p / (ab * ab));\n"
+	"            float dIn = (k0 < 1e-5) ? -min(rx, ry) : (k0 * (k0 - 1.0)) / max(k1, 1e-5);\n"
+	"            covIn = saturate(0.5 + dIn);\n"
+	"        }\n"
+	"        float ringCov = saturate(covOut + covIn - 1.0);\n"
+	"        float theta = (signedRMid >= 0.0) ? atan2(p.y, p.x) : atan2(p.x, p.y);\n"
+	"        float arcDist = startPhase + theta * abs(signedRMid);\n"
+	"        float period = max(dashLen + gapLen, 1e-5);\n"
+	"        float halfDash = 0.5 * dashLen;\n"
+	"        float halfPer = 0.5 * period;\n"
+	"        float xMod = arcDist - halfDash + halfPer;\n"
+	"        float u = xMod - period * floor(xMod / period) - halfPer;\n"
+	"        float covDash = saturate(0.5 - (abs(u) - halfDash));\n"
+	"        float a = in.color.a * ringCov * covDash;\n"
+	"        outc = float4(in.color.rgb * a, a);\n"
 	"    } else {\n"
 	"        float4 t = tex.sample(samp, in.uv);\n"
 	"        outc = t * in.color.a;\n"
@@ -468,6 +516,16 @@ int metal_encode(
 			mode = 2;
 			break;
 		}
+		case kTexFillRadial:
+			mode = 6;
+			break;
+		case kTexGlyphRadial:
+			t = gGlyphAtlas;
+			mode = 7;
+			break;
+		case kTexDashCorner:
+			mode = 8;
+			break;
 		default:
 			break;
 		}

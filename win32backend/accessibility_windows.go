@@ -24,7 +24,7 @@ type accessInterface struct {
 }
 type accessProvider struct {
 	access                                        *windowAccess
-	simple, fragment, root, invoke, toggle, value accessInterface
+	simple, fragment, root, invoke, toggle, value, selectionItem accessInterface
 	msaa, oleWindow                               accessInterface
 	msaaID                                        int32
 	refs                                          uint32
@@ -72,7 +72,7 @@ var (
 	accessMu            sync.Mutex
 	accessRetained      = map[*accessProvider]bool{}
 	accessUIAReady      bool
-	accessTables        [6][10]uintptr
+	accessTables        [7][10]uintptr
 	accessPointCallback = syscall.NewCallback(accessFromPoint)
 	accessValueCallback = syscall.NewCallback(accessSetValue)
 
@@ -104,6 +104,7 @@ var (
 		accessGUID("54fcb24b-e18e-47a2-b4d3-eccbe77599a2"), // IInvokeProvider
 		accessGUID("56d00bd0-c4f4-433c-a836-1a52a57e0892"), // IToggleProvider
 		accessGUID("36dc7aef-33e6-4691-afe1-2be7274b3d33"), // IRangeValueProvider
+		accessGUID("2acad808-b2d4-452d-a407-91ff1ad167b2"), // ISelectionItemProvider
 	}
 )
 
@@ -137,6 +138,7 @@ func initAccessTables() {
 		accessTables[3][3] = syscall.NewCallback(accessPress)
 		copy(accessTables[4][3:], []uintptr{syscall.NewCallback(accessPress), syscall.NewCallback(accessToggleState)})
 		copy(accessTables[5][3:], []uintptr{accessValueThunkAddr(), syscall.NewCallback(accessNumber), syscall.NewCallback(accessReadOnly), syscall.NewCallback(accessMaximum), syscall.NewCallback(accessMinimum), syscall.NewCallback(accessLargeChange), syscall.NewCallback(accessSmallChange)})
+		copy(accessTables[6][3:], []uintptr{syscall.NewCallback(accessPress), syscall.NewCallback(accessNotImpl), syscall.NewCallback(accessNotImpl), syscall.NewCallback(accessIsSelected), syscall.NewCallback(accessSelectionContainer)})
 
 	})
 }
@@ -163,7 +165,7 @@ func initAccess() {
 // Caller holds accessMu.
 func newAccessProvider(access *windowAccess, n shirei.AccessNode) *accessProvider {
 	p := &accessProvider{access: access, refs: 1, live: true, node: n}
-	for i, face := range []*accessInterface{&p.simple, &p.fragment, &p.root, &p.invoke, &p.toggle, &p.value} {
+	for i, face := range []*accessInterface{&p.simple, &p.fragment, &p.root, &p.invoke, &p.toggle, &p.value, &p.selectionItem} {
 		face.vtable = &accessTables[i][0]
 		face.owner = p
 	}
@@ -242,6 +244,8 @@ func accessQuery(self, iid, out uintptr) uintptr {
 		face = &p.toggle
 	case accessIIDs[6]:
 		face = &p.value
+	case accessIIDs[7]:
+		face = &p.selectionItem
 	}
 	if !accessUIAReady && *(*windows.GUID)(unsafe.Pointer(iid)) != accessIIDs[0] && face != &p.msaa && face != &p.oleWindow {
 		face = nil
@@ -264,7 +268,7 @@ func accessPatternFace(p *accessProvider, id int32) *accessInterface {
 	n := p.node
 	switch id {
 	case 10000:
-		if n.Role == "button" || n.Role == "menuitem" {
+		if n.Role == "button" || n.Role == "menuitem" || n.Role == "combobox" || n.Role == "link" {
 			return &p.invoke
 		}
 	case 10015:
@@ -274,6 +278,10 @@ func accessPatternFace(p *accessProvider, id int32) *accessInterface {
 	case 10003:
 		if n.Numeric && !n.Protected {
 			return &p.value
+		}
+	case 10010:
+		if n.Role == "row" || n.Role == "treeitem" {
+			return &p.selectionItem
 		}
 	}
 	return nil
@@ -309,6 +317,10 @@ func accessControlType(n shirei.AccessNode) int32 {
 	switch n.Role {
 	case "button":
 		return 50000
+	case "link":
+		return 50005
+	case "combobox":
+		return 50003
 	case "checkbox", "switch":
 		return 50002
 	case "text":
@@ -328,6 +340,18 @@ func accessControlType(n shirei.AccessNode) int32 {
 		return 50009
 	case "menuitem":
 		return 50011
+	case "table":
+		return 50036
+	case "row":
+		return 50029
+	case "tree":
+		return 50023
+	case "treeitem":
+		return 50024
+	case "spinbutton":
+		return 50016
+	case "grid":
+		return 50028
 	}
 	return 50026 // Group
 }
@@ -411,8 +435,14 @@ func accessPropertyValue(p *accessProvider, id int32, active, visible bool) acce
 		return accessBool(accessPatternFace(p, 10000) != nil)
 	case 30033:
 		return accessBool(accessPatternFace(p, 10003) != nil)
+	case 30036:
+		return accessBool(accessPatternFace(p, 10010) != nil)
 	case 30041:
 		return accessBool(accessPatternFace(p, 10015) != nil)
+	case 30045:
+		if n.Role == "combobox" && !n.Protected && n.Value != "" {
+			return accessString(n.Value)
+		}
 	case 30047:
 		if n.Numeric && !n.Protected {
 			return accessDouble(float64(n.Number))
@@ -432,6 +462,10 @@ func accessPropertyValue(p *accessProvider, id int32, active, visible bool) acce
 	case 30051, 30052:
 		if n.Numeric && !n.Protected {
 			return accessDouble(float64(n.Step))
+		}
+	case 30079:
+		if accessPatternFace(p, 10010) != nil {
+			return accessBool(n.Selected)
 		}
 	case 30086:
 		if accessPatternFace(p, 10015) != nil {
@@ -696,6 +730,41 @@ func accessReadOnly(self, out uintptr) uintptr {
 	}
 	return 0
 }
+func accessNotImpl(self uintptr) uintptr { return accessNotSupported }
+func accessIsSelected(self, out uintptr) uintptr {
+	accessMu.Lock()
+	defer accessMu.Unlock()
+	*(*int32)(unsafe.Pointer(out)) = 0
+	p := accessSelf(self)
+	if !p.live {
+		return accessUnavailable
+	}
+	if p.node.Selected {
+		*(*int32)(unsafe.Pointer(out)) = 1
+	}
+	return 0
+}
+func accessSelectionContainer(self, out uintptr) uintptr {
+	accessMu.Lock()
+	defer accessMu.Unlock()
+	*(*uintptr)(unsafe.Pointer(out)) = 0
+	p := accessSelf(self)
+	if !p.live {
+		return accessUnavailable
+	}
+	for id := p.parent; id != 0; {
+		parent := p.access.live[id]
+		if parent == nil {
+			break
+		}
+		if parent.node.Role == "table" || parent.node.Role == "tree" {
+			accessPut(out, &parent.simple)
+			return 0
+		}
+		id = parent.parent
+	}
+	return 0
+}
 
 func accessGetObject(h, w, l uintptr) (uintptr, bool) {
 	access := currentWindow.access
@@ -892,7 +961,7 @@ func updateAccess(nodes []shirei.AccessNode, changed bool) {
 	if structure && accessStructureEvent.Find() == nil {
 		accessStructureEvent.Call(uintptr(unsafe.Pointer(&root.simple)), 2, 0, 0)
 	}
-	properties := []int32{30001, 30003, 30005, 30008, 30009, 30010, 30011, 30013, 30019, 30022, 30031, 30033, 30041, 30047, 30048, 30049, 30050, 30051, 30052, 30086}
+	properties := []int32{30001, 30003, 30005, 30008, 30009, 30010, 30011, 30013, 30019, 30022, 30031, 30033, 30036, 30041, 30045, 30047, 30048, 30049, 30050, 30051, 30052, 30079, 30086}
 	for _, c := range changes {
 		msaaChanged(c.p, &c.old, &c.now, oldActive, oldVisible, active, shown)
 		if accessPropertyEvent.Find() == nil {
@@ -912,6 +981,8 @@ func updateAccess(nodes []shirei.AccessNode, changed bool) {
 						equal = c.old.node.Name == c.now.node.Name
 					case 30013:
 						equal = c.old.node.Description == c.now.node.Description
+					case 30045:
+						equal = c.old.node.Value == c.now.node.Value
 					}
 				}
 				if !equal {

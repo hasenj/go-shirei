@@ -308,7 +308,7 @@ func CheckToggle(on *bool, accent Vec4) {
 		), func() {
 			if *on {
 				// Purple tick on white knob. Size 1.5× matches default CheckBox.
-				Icon(SymITick, FontSize(knob*1.5), TextColor(270, 70, 35, 1))
+				Icon(IcoCheck, FontSize(knob*1.5), TextColor(270, 70, 35, 1))
 			}
 		})
 	})

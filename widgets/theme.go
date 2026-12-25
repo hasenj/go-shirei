@@ -1,20 +1,25 @@
 package widgets
 
 import (
+	"math"
+
 	. "go.hasen.dev/shirei"
 )
 
 // Accent presets are HSLA colors for per-widget overrides and scheme data.
 var (
-	AccentLightSteel = Vec4{214, 20, 90, 1}
+	AccentLightSteel = Vec4{218, 22, 92, 1}
 	AccentNylon      = Vec4{220, 80, 95, 0.5}
 
-	AccentBlue      = Vec4{204, 70, 48, 1}
-	AccentSlateBlue = Vec4{210, 20, 50, 1}
-	AccentMeadow    = Vec4{125, 45, 40, 1}
-	AccentSunshine  = Vec4{42, 80, 60, 1}
-	AccentRed       = Vec4{0, 70, 48, 1}
-	AccentPlastic   = Vec4{190, 20, 80, 0.9}
+	AccentBlue      = Vec4{221, 83, 52, 1}
+	AccentSlateBlue = Vec4{215, 28, 46, 1}
+	AccentMeadow    = Vec4{150, 60, 35, 1}
+	AccentSunshine  = Vec4{42, 90, 56, 1}
+	AccentRed       = Vec4{358, 74, 49, 1}
+	AccentPlastic   = Vec4{196, 24, 84, 0.92}
+	AccentViolet    = Vec4{258, 76, 55, 1}
+	AccentTeal      = Vec4{192, 78, 36, 1}
+	AccentClay      = Vec4{15, 70, 45, 1}
 )
 
 // DefaultAccent is an accent preset for explicit overrides.
@@ -46,6 +51,8 @@ type ButtonStyles struct {
 	Default     ButtonStyle
 	Primary     ButtonStyle
 	Destructive ButtonStyle
+	Subtle      ButtonStyle
+	Ghost       ButtonStyle
 }
 
 // SelectionPaint holds HSLA colors for a selection control's face and indicator.
@@ -63,9 +70,10 @@ type SelectionPaint struct {
 
 // SelectionStateStyle supplies interaction paint for one selection state.
 type SelectionStateStyle struct {
-	Normal  SelectionPaint
-	Hovered SelectionPaint
-	Pressed SelectionPaint
+	Normal   SelectionPaint
+	Hovered  SelectionPaint
+	Pressed  SelectionPaint
+	Disabled SelectionPaint
 }
 
 // SelectionStyle separates the bound selection value from interaction state.
@@ -82,6 +90,9 @@ const (
 	SurfaceCanvas SurfaceRole = iota
 	SurfacePanel
 	SurfaceToolbar
+	SurfaceSidebar
+	SurfaceSubtle
+	SurfaceElevated
 )
 
 // SurfaceColors pairs a surface's HSLA background with its text and border.
@@ -93,33 +104,68 @@ type SurfaceColors struct {
 }
 
 type SurfaceStyles struct {
-	Canvas  SurfaceColors
-	Panel   SurfaceColors
-	Toolbar SurfaceColors
+	Canvas   SurfaceColors
+	Panel    SurfaceColors
+	Toolbar  SurfaceColors
+	Sidebar  SurfaceColors
+	Subtle   SurfaceColors
+	Elevated SurfaceColors
 }
 
-// ColorScheme contains application surfaces, widget styles, and the focus color.
+// ToneRole identifies a semantic status or callout tone.
+type ToneRole uint8
+
+const (
+	ToneNeutral ToneRole = iota
+	ToneAccent
+	ToneSuccess
+	ToneWarning
+	ToneDanger
+)
+
+// ToneColors pairs a solid semantic accent with a soft tinted surface, border, and readable ink.
+type ToneColors struct {
+	Solid      Vec4
+	OnSolid    Vec4
+	SoftBg     Vec4
+	SoftBorder Vec4
+	Text       Vec4
+}
+
+type ToneStyles struct {
+	Neutral ToneColors
+	Accent  ToneColors
+	Success ToneColors
+	Warning ToneColors
+	Danger  ToneColors
+}
+
+// ColorScheme contains application surfaces, semantic tones, widget styles, and the focus color.
 // Start from a preset and edit complete values; zero fields do not inherit.
 type ColorScheme struct {
-	Surfaces  SurfaceStyles
-	Buttons   ButtonStyles
-	Radio     SelectionStyle
-	Switch    SelectionStyle
-	Segmented SelectionStyle
-	Slider    SliderStyle
-	Progress  ProgressStyle
-	TextInput TextInputStyle
-	Menu      MenuStyle
-	ScrollBar ScrollBarStyle
-	Table     TableStyle
-	List      ListStyle
-	Toast     ToastStyle
-	Log       LogStyle
-	ImageWipe ImageWipeStyle
-	Overlay   SurfaceColors
-	Scrim     Vec4
-	CheckBox  SelectionStyle
-	FocusRing Vec4
+	Surfaces   SurfaceStyles
+	Tones      ToneStyles
+	Divider    Vec4
+	MutedText  Vec4
+	SubtleText Vec4
+	Buttons    ButtonStyles
+	Radio      SelectionStyle
+	Switch     SelectionStyle
+	Segmented  SelectionStyle
+	Slider     SliderStyle
+	Progress   ProgressStyle
+	TextInput  TextInputStyle
+	Menu       MenuStyle
+	ScrollBar  ScrollBarStyle
+	Table      TableStyle
+	List       ListStyle
+	Toast      ToastStyle
+	Log        LogStyle
+	ImageWipe  ImageWipeStyle
+	Overlay    SurfaceColors
+	Scrim      Vec4
+	CheckBox   SelectionStyle
+	FocusRing  Vec4
 }
 
 // CurrentColorScheme is the active application-wide scheme. Assign on the UI
@@ -170,102 +216,137 @@ func SetDarkMode(dark bool) {
 	}
 }
 
+// SurfaceFor resolves the active scheme's SurfaceColors for role.
+func SurfaceFor(role SurfaceRole) SurfaceColors {
+	s := CurrentColorScheme.Surfaces
+	switch role {
+	case SurfacePanel:
+		return s.Panel
+	case SurfaceToolbar:
+		return s.Toolbar
+	case SurfaceSidebar:
+		if s.Sidebar != (SurfaceColors{}) {
+			return s.Sidebar
+		}
+		return s.Canvas
+	case SurfaceSubtle:
+		if s.Subtle != (SurfaceColors{}) {
+			return s.Subtle
+		}
+		return s.Canvas
+	case SurfaceElevated:
+		if s.Elevated != (SurfaceColors{}) {
+			return s.Elevated
+		}
+		return s.Panel
+	default:
+		return s.Canvas
+	}
+}
+
 // UseSurface applies the active scheme's background, text, and border colors.
 // Use it in Attrs or in ModAttrs before adding children. Text inherits through
 // plain nested containers. Fonts, border width, and layout stay caller-controlled.
 // The scheme is read when the setter runs, so a retained setter follows changes.
 func UseSurface(role SurfaceRole) AttrsFn {
 	return func(a *AttrSet) {
-		colors := CurrentColorScheme.Surfaces.Canvas
-		switch role {
-		case SurfacePanel:
-			colors = CurrentColorScheme.Surfaces.Panel
-		case SurfaceToolbar:
-			colors = CurrentColorScheme.Surfaces.Toolbar
-		}
+		colors := SurfaceFor(role)
 		a.Background = colors.Background
 		a.BorderColor = colors.Border
 		AmendTextStyle(TextColorVec(colors.Text))(a)
 	}
 }
 
-// LightColorScheme returns a cool light scheme with blue primary actions.
+// ToneFor resolves the active scheme's ToneColors for role.
+func ToneFor(role ToneRole) ToneColors {
+	t := CurrentColorScheme.Tones
+	switch role {
+	case ToneAccent:
+		return t.Accent
+	case ToneSuccess:
+		return t.Success
+	case ToneWarning:
+		return t.Warning
+	case ToneDanger:
+		return t.Danger
+	default:
+		return t.Neutral
+	}
+}
+
+// UseTone applies a semantic tone's soft background, soft border, and readable ink
+// to a container — ideal for status pills, callout banners, and diff rows.
+func UseTone(role ToneRole) AttrsFn {
+	return func(a *AttrSet) {
+		t := ToneFor(role)
+		a.Background = t.SoftBg
+		a.BorderColor = t.SoftBorder
+		AmendTextStyle(TextColorVec(t.Text))(a)
+	}
+}
+
+// UseSolidTone applies a semantic tone's solid fill, border, and contrasting foreground.
+func UseSolidTone(role ToneRole) AttrsFn {
+	return func(a *AttrSet) {
+		t := ToneFor(role)
+		a.Background = t.Solid
+		a.BorderColor = t.Solid
+		AmendTextStyle(TextColorVec(t.OnSolid))(a)
+	}
+}
+
+// MutedText sets the text color to CurrentColorScheme.MutedText.
+// Pass directly to Label("...", MutedText) or AmendTextStyle(MutedText).
+func MutedText(s *TextStyleAttrs) {
+	s.TextColor = CurrentColorScheme.MutedText
+}
+
+// SubtleText sets the text color to CurrentColorScheme.SubtleText.
+// Pass directly to Label("...", SubtleText) or AmendTextStyle(SubtleText).
+func SubtleText(s *TextStyleAttrs) {
+	s.TextColor = CurrentColorScheme.SubtleText
+}
+
+// ToneText returns a TextStyleFn that colors text with the semantic tone's readable ink.
+func ToneText(role ToneRole) TextStyleFn {
+	return func(s *TextStyleAttrs) {
+		s.TextColor = ToneFor(role).Text
+	}
+}
+
+// HDivider draws a 1-point horizontal hairline using CurrentColorScheme.Divider.
+func HDivider() {
+	Element(Attrs(Expand, FixHeight(1), BackgroundVec(CurrentColorScheme.Divider)))
+}
+
+// VDivider draws a 1-point vertical hairline using CurrentColorScheme.Divider.
+func VDivider() {
+	Element(Attrs(Expand, FixWidth(1), BackgroundVec(CurrentColorScheme.Divider)))
+}
+
+// LightColorScheme returns a crisp cool-slate light scheme with cobalt-indigo primary actions.
 func LightColorScheme() ColorScheme {
-	disabled := ButtonPaint{
-		Background: Vec4{214, 20, 90, 1},
-		Text:       Vec4{0, 0, 40, 0.5},
-		Border:     Vec4{0, 0, 75, 1},
-		Elevation:  Vec4{214, 20, 90, 1},
-	}
-	border := Vec4{214, 20, 20, 0.2}
-	return completeColorScheme(ColorScheme{
-		Surfaces: SurfaceStyles{
-			Canvas:  SurfaceColors{Background: Vec4{220, 16, 95, 1}, Text: Vec4{220, 20, 18, 1}, Border: Vec4{220, 16, 78, 1}},
-			Panel:   SurfaceColors{Background: Vec4{220, 16, 99, 1}, Text: Vec4{220, 20, 18, 1}, Border: Vec4{220, 16, 82, 1}},
-			Toolbar: SurfaceColors{Background: Vec4{214, 24, 27, 1}, Text: Vec4{214, 20, 97, 1}, Border: Vec4{214, 24, 18, 1}},
-		},
-		Buttons: ButtonStyles{
-			Default:     lightButtonStyle(Vec4{214, 20, 98, 1}, Vec4{0, 0, 10, 1}, border, disabled),
-			Primary:     lightButtonStyle(Vec4{204, 70, 40, 1}, Vec4{0, 0, 100, 1}, border, disabled),
-			Destructive: lightButtonStyle(Vec4{0, 65, 42, 1}, Vec4{0, 0, 100, 1}, border, disabled),
-		},
-		CheckBox:  lightSelectionStyle(AccentBlue, Vec4{0, 0, 100, 1}, Vec4{0, 0, 100, 1}),
-		FocusRing: Vec4{210, 85, 52, 1},
+	return LightSchemeFromSeed(SchemeSeed{
+		NeutralHue: 220,
+		NeutralSat: 18,
+		Accent:     Vec4{221, 83, 52, 1},
+		Success:    Vec4{150, 64, 35, 1},
+		Warning:    Vec4{36, 90, 46, 1},
+		Danger:     Vec4{358, 74, 49, 1},
 	})
 }
 
-// WarmColorScheme returns a cream light scheme with green primary actions.
+// WarmColorScheme returns a warm archival-paper scheme with botanical spruce primary actions.
 func WarmColorScheme() ColorScheme {
-	disabled := ButtonPaint{
-		Background: Vec4{38, 20, 87, 1},
-		Text:       Vec4{30, 12, 53, 1},
-		Border:     Vec4{35, 18, 72, 1},
-		Elevation:  Vec4{38, 20, 87, 1},
-	}
-	border := Vec4{30, 24, 30, 0.35}
-	return completeColorScheme(ColorScheme{
-		Surfaces: SurfaceStyles{
-			Canvas:  SurfaceColors{Background: Vec4{38, 30, 92, 1}, Text: Vec4{25, 30, 18, 1}, Border: Vec4{35, 18, 72, 1}},
-			Panel:   SurfaceColors{Background: Vec4{40, 45, 97, 1}, Text: Vec4{25, 30, 18, 1}, Border: Vec4{35, 24, 78, 1}},
-			Toolbar: SurfaceColors{Background: Vec4{145, 24, 23, 1}, Text: Vec4{45, 40, 96, 1}, Border: Vec4{145, 24, 15, 1}},
-		},
-		Buttons: ButtonStyles{
-			Default:     lightButtonStyle(Vec4{40, 45, 92, 1}, Vec4{25, 30, 18, 1}, border, disabled),
-			Primary:     lightButtonStyle(Vec4{145, 42, 32, 1}, Vec4{45, 50, 98, 1}, border, disabled),
-			Destructive: lightButtonStyle(Vec4{12, 60, 38, 1}, Vec4{45, 50, 98, 1}, border, disabled),
-		},
-		CheckBox:  lightSelectionStyle(Vec4{145, 42, 32, 1}, Vec4{45, 50, 98, 1}, Vec4{40, 45, 97, 1}),
-		FocusRing: Vec4{145, 55, 35, 1},
+	return LightSchemeFromSeed(SchemeSeed{
+		NeutralHue: 38,
+		NeutralSat: 26,
+		PaperWarm:  true,
+		Accent:     Vec4{168, 58, 31, 1},
+		Success:    Vec4{142, 62, 34, 1},
+		Warning:    Vec4{34, 86, 45, 1},
+		Danger:     Vec4{10, 68, 46, 1},
 	})
-}
-
-func lightButtonStyle(face, text, border Vec4, disabled ButtonPaint) ButtonStyle {
-	paint := ButtonPaint{
-		Background: face,
-		Text:       text,
-		Border:     border,
-		Elevation:  Vec4{face[0], face[1], face[2] - 24, face[3]},
-	}
-	style := ButtonStyle{Normal: paint, Hovered: paint, Pressed: paint, Disabled: disabled}
-	style.Hovered.Background[2] += 3
-	style.Pressed.Background[2] -= 3
-	ClampColorVec(&style.Hovered.Background)
-	ClampColorVec(&style.Pressed.Background)
-	return style
-}
-
-func lightSelectionStyle(accent, indicator, empty Vec4) SelectionStyle {
-	unselected := SelectionPaint{Background: empty, Gradient: Vec4{0, 0, -6, 0}, Border: accent, Indicator: indicator}
-	selected := SelectionPaint{Background: accent, Gradient: Vec4{0, 0, 6, 0}, Border: accent, Indicator: indicator}
-	style := SelectionStyle{
-		Unselected: SelectionStateStyle{Normal: unselected, Hovered: unselected, Pressed: unselected},
-		Selected:   SelectionStateStyle{Normal: selected, Hovered: selected, Pressed: selected},
-	}
-	style.Unselected.Hovered.Background = Vec4{accent[0], accent[1] * 0.3, empty[2] - 4, empty[3]}
-	style.Unselected.Pressed.Background = Vec4{accent[0], accent[1] * 0.3, empty[2] - 8, empty[3]}
-	style.Selected.Hovered.Background[2] += 5
-	style.Selected.Pressed.Background[2] -= 4
-	return style
 }
 
 // SelectionStyleWithAccent tints selected fills and all borders. Selected fills
@@ -285,32 +366,204 @@ func SelectionStyleWithAccent(style SelectionStyle, accent Vec4) SelectionStyle 
 	return style
 }
 
-// ButtonStyleWithAccent tints the enabled faces and elevation of style. The
-// accent is the normal face color; other states retain their lightness offsets.
-// Foregrounds are derived from the tinted fills. Borders, gradients, and the
-// entire disabled paint stay as supplied by the scheme.
+// ButtonStyleWithAccent tints the enabled faces and elevation of style.
+// For Ghost buttons (transparent normal background), it tints the foreground to
+// accent and applies soft translucent accent washes on hover and press.
+// For filled buttons, the accent becomes the normal face color, enabled states
+// adapt their lightness, opaque neutral borders harmonize with the accent, and
+// foregrounds are derived via ContrastingTextColor. Disabled paint is unchanged.
 func ButtonStyleWithAccent(style ButtonStyle, accent Vec4) ButtonStyle {
+	if style.Normal.Background[3] == 0 {
+		fg := accent
+		fg[3] = 1
+		hoverBg := Vec4{accent[0], accent[1], accent[2], 0.12 * accent[3]}
+		pressBg := Vec4{accent[0], accent[1], accent[2], 0.20 * accent[3]}
+		style.Normal.Text = fg
+		style.Hovered.Text = fg
+		style.Hovered.Background = hoverBg
+		style.Hovered.Elevation = hoverBg
+		style.Pressed.Text = fg
+		style.Pressed.Background = pressBg
+		style.Pressed.Elevation = pressBg
+		return style
+	}
 	normalLight := style.Normal.Background[2]
-	for _, paint := range []*ButtonPaint{&style.Normal, &style.Hovered, &style.Pressed} {
-		light := accent[2] + paint.Background[2] - normalLight
+	hoverDelta := style.Hovered.Background[2] - normalLight
+	pressDelta := style.Pressed.Background[2] - normalLight
+	// Very bright accents (e.g. LightSteel L=92) darken slightly on hover rather than blowing out to white.
+	if accent[2] > 84 && hoverDelta > 0 {
+		hoverDelta = -4
+		pressDelta = -10
+	}
+	deltas := [3]float32{0, hoverDelta, pressDelta}
+	paints := [3]*ButtonPaint{&style.Normal, &style.Hovered, &style.Pressed}
+	for i, paint := range paints {
+		light := accent[2] + deltas[i]
 		elevation := accent[2] + paint.Elevation[2] - normalLight
 		paint.Background = Vec4{accent[0], accent[1], light, accent[3]}
 		paint.Elevation = Vec4{accent[0], accent[1], elevation, accent[3]}
 		ClampColorVec(&paint.Background)
 		ClampColorVec(&paint.Elevation)
+		if paint.Border[3] >= 0.99 {
+			bdrL := max(0, min(88, paint.Background[2]-14))
+			paint.Border = Vec4{accent[0], min(60, accent[1]), bdrL, accent[3]}
+		}
 		paint.Text = ContrastingTextColor(paint.Background)
 	}
 	return style
 }
 
+func wrapHue(h float32) float32 {
+	m := float32(math.Mod(float64(h), 360))
+	if m < 0 {
+		m += 360
+	}
+	return m
+}
+
+func clampPct(v float32) float32 {
+	if v < 0 {
+		return 0
+	}
+	if v > 100 {
+		return 100
+	}
+	return v
+}
+
 // DefaultBackground is an off-white preset for explicit surface overrides.
 // Deprecated: set surface colors through CurrentColorScheme.
-var DefaultBackground = Vec4{220, 16, 98, 1}
+var DefaultBackground = Vec4{220, 20, 97, 1}
 
-// AccentOrFallback returns a default fallback when the accent is the zero value
+// AccentOrFallback returns a default fallback when the accent is the zero value.
 func AccentOrFallback(accent Vec4, fallback Vec4) Vec4 {
 	if accent == (Vec4{}) {
 		return fallback
 	}
 	return accent
+}
+
+// hslaLuminance returns the WCAG 2.0 relative luminance [0, 1] of an HSLA color.
+func hslaLuminance(c Vec4) float64 {
+	h := wrapHue(c[0]) / 360
+	s := clampPct(c[1]) / 100
+	l := clampPct(c[2]) / 100
+	r, g, b := FloatHSLToRGB(h, s, l)
+	linear := func(v f32) float64 {
+		fv := float64(v)
+		if fv <= 0.03928 {
+			return fv / 12.92
+		}
+		return math.Pow((fv+0.055)/1.055, 2.4)
+	}
+	return 0.2126*linear(r) + 0.7152*linear(g) + 0.0722*linear(b)
+}
+
+// hslaContrastRatio returns the WCAG contrast ratio [1, 21] between two HSLA colors.
+func hslaContrastRatio(a, b Vec4) float64 {
+	la := hslaLuminance(a)
+	lb := hslaLuminance(b)
+	if la < lb {
+		la, lb = lb, la
+	}
+	return (la + 0.05) / (lb + 0.05)
+}
+
+func shiftLightness(c Vec4, delta f32) Vec4 {
+	c[2] = clampPct(c[2] + delta)
+	return c
+}
+
+// compositeOverHSLA alpha-composites fg over bg in sRGB and converts back to HSLA.
+func compositeOverHSLA(bg, fg Vec4) Vec4 {
+	if fg[3] <= 0 {
+		return bg
+	}
+	if fg[3] >= 0.99 || bg[3] <= 0 {
+		return fg
+	}
+	br, bgc, bb := FloatHSLToRGB(wrapHue(bg[0])/360, clampPct(bg[1])/100, clampPct(bg[2])/100)
+	fr, fgc, fb := FloatHSLToRGB(wrapHue(fg[0])/360, clampPct(fg[1])/100, clampPct(fg[2])/100)
+	a := fg[3]
+	r := br*(1-a) + fr*a
+	g := bgc*(1-a) + fgc*a
+	b := bb*(1-a) + fb*a
+
+	maxC := max(r, max(g, b))
+	minC := min(r, min(g, b))
+	l := (maxC + minC) * 0.5
+	var h, s f32
+	if d := maxC - minC; d > 1e-6 {
+		if l < 0.5 {
+			s = d / (maxC + minC)
+		} else {
+			s = d / (2 - maxC - minC)
+		}
+		switch maxC {
+		case r:
+			h = 60 * float32(math.Mod(float64((g-b)/d), 6))
+		case g:
+			h = 60 * ((b-r)/d + 2)
+		default:
+			h = 60 * ((r-g)/d + 4)
+		}
+		h = wrapHue(h)
+	} else {
+		h = bg[0]
+	}
+	outA := bg[3] + a*(1-bg[3])
+	out := Vec4{h, clampPct(s * 100), clampPct(l * 100), min(1, outA)}
+	ClampColorVec(&out)
+	return out
+}
+
+// pressedFillFromHover derives a crisp pressed background from a control's base,
+// hover, and ink colors without reading CurrentColorScheme or branching on dark mode.
+func pressedFillFromHover(base, hovered, ink Vec4) Vec4 {
+	if hovered[3] > 0 && hovered[3] < 0.99 {
+		out := hovered
+		out[3] = min(1, max(hovered[3]*1.9, hovered[3]+0.08))
+		return out
+	}
+	if hovered[3] > 0 {
+		ov := ink
+		if ov[3] <= 0 {
+			ov = ContrastingTextColor(hovered)
+		}
+		ov[3] = 0.14
+		return compositeOverHSLA(hovered, ov)
+	}
+	if base[3] > 0 {
+		ov := ink
+		if ov[3] <= 0 {
+			ov = ContrastingTextColor(base)
+		}
+		ov[3] = 0.18
+		return compositeOverHSLA(base, ov)
+	}
+	ov := ink
+	if ov[3] <= 0 {
+		ov = Vec4{0, 0, 50, 1}
+	}
+	ov[3] = 0.18
+	return ov
+}
+
+// compositeStateOverlay layers a hover or pressed state paint over a base surface
+// (such as a selected pill or tab) while keeping the base's tint recognizable.
+func compositeStateOverlay(base, overlay Vec4, scale f32) Vec4 {
+	if overlay[3] <= 0 {
+		return base
+	}
+	if overlay[3] < 0.99 {
+		o := overlay
+		o[3] = min(1, o[3]*scale)
+		return compositeOverHSLA(base, o)
+	}
+	if overlay != base {
+		return blendHSLA(base, overlay, min(1, 0.45*scale))
+	}
+	ink := ContrastingTextColor(base)
+	ink[3] = min(1, 0.12*scale)
+	return compositeOverHSLA(base, ink)
 }

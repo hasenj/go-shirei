@@ -86,9 +86,9 @@ func ProcessSlider(value *float32, cfg SliderConfig) SliderState {
 	origin := GetScreenRect().Origin
 	st.Local = Vec2Sub(GetInputState().MousePoint, origin)
 	if cfg.Disabled {
-		ModAttrs(func(a *AttrSet) { a.Focusable = false })
+		ModAttrs(func(a *AttrSet) { a.Focusable = false }, DefaultCursor(CursorDefault))
 	} else {
-		ModAttrs(Focusable)
+		ModAttrs(Focusable, DefaultCursor(CursorPointer))
 		FocusOnClick()
 	}
 	st.HasFocus = HasFocus()
@@ -229,11 +229,12 @@ func ProcessSlider(value *float32, cfg SliderConfig) SliderState {
 
 // SliderAttrs configures the default Slider chrome.
 type SliderAttrs struct {
-	Min    f32  // value at the left end of the track
-	Max    f32  // value at the right end of the track
-	Step   f32  // snap increment; 0 means continuous
-	Width  f32  // control width in pixels; 0 uses a default
-	Accent Vec4 // zero value: use the scheme track color
+	Min      f32  // value at the left end of the track
+	Max      f32  // value at the right end of the track
+	Step     f32  // snap increment; 0 means continuous
+	Width    f32  // control width in pixels; 0 uses a default
+	Accent   Vec4 // zero value: use the scheme track color
+	Disabled bool
 }
 
 // Slider renders a draggable horizontal slider that reads and writes *value,
@@ -247,6 +248,8 @@ func SliderExt(value *float32, attrs SliderAttrs) {
 	style := CurrentColorScheme.Slider
 	if attrs.Accent != (Vec4{}) {
 		style.Track = attrs.Accent
+		style.HoveredHandleBorder = attrs.Accent
+		style.PressedHandleBorder = attrs.Accent
 	}
 	SliderStyled(value, attrs, style, CurrentColorScheme.FocusRing)
 }
@@ -256,28 +259,83 @@ func SliderStyled(value *float32, attrs SliderAttrs, style SliderStyle, focusRin
 	if attrs.Width == 0 {
 		attrs.Width = 200
 	}
+	wlook := activeWidgetLook()
 	// Height metrics × comfort (track/handle hit size); width stays layout.
-	barHeight := comfort(4)
-	r := comfort(8) // handle radius
+	barHeight := comfort(wlook.SliderBarHeight)
+	r := comfort(wlook.SliderHandleRadius) // handle radius
 	const focusPad f32 = 3
 	height := (r + focusPad) * 2
 	Container(Attrs(Row, CrossMid, FixWidth(attrs.Width), FixHeight(height)), func() {
 		st := ProcessSlider(value, SliderConfig{
 			Min: attrs.Min, Max: attrs.Max, Step: attrs.Step,
 			Width: attrs.Width, HandleInset: r + focusPad,
+			Disabled: attrs.Disabled,
 		})
 		NextAccessRole("slider")
+		NextAccessDisabled(attrs.Disabled)
 		if value != nil {
 			NextAccessValue(fmt.Sprintf("%g", *value))
 			NextAccessRange(*value, attrs.Min, attrs.Max, attrs.Step)
 		}
 		AssignAccess()
+
+		track, remainder := style.Track, style.Remainder
+		handle, handleGrad, handleBorder := style.Handle, style.HandleGradient, style.HandleBorder
+		handleBorderW := f32(1)
+		if st.Disabled {
+			if style.DisabledTrack != (Vec4{}) || style.DisabledHandle != (Vec4{}) || style.DisabledRemainder != (Vec4{}) {
+				track = style.DisabledTrack
+				remainder = style.DisabledRemainder
+				handle = style.DisabledHandle
+				handleGrad = Vec4{}
+				handleBorder = style.DisabledHandleBorder
+			} else {
+				ModAttrs(Trans(0.55))
+			}
+		} else if st.Active {
+			if style.PressedHandle != (Vec4{}) {
+				handle = style.PressedHandle
+			}
+			if style.PressedHandleBorder != (Vec4{}) {
+				handleBorder = style.PressedHandleBorder
+			} else if track[3] > 0 {
+				handleBorder = track
+			}
+			handleBorderW = 1.5
+		} else if st.Hovered {
+			if style.HoveredHandle != (Vec4{}) {
+				handle = style.HoveredHandle
+			}
+			if style.HoveredHandleBorder != (Vec4{}) {
+				handleBorder = style.HoveredHandleBorder
+			} else if track[3] > 0 {
+				handleBorder = track
+			}
+			handleBorderW = 1.5
+		}
+
 		// Both tracks meet at the handle center, including at the endpoints.
-		Element(Attrs(CrossMid, FixSize(attrs.Width, barHeight), BackgroundVec(style.Remainder), Corners(barHeight/2)))
-		Element(Attrs(Float(0, (height-barHeight)/2), FixSize(st.HandleX+r+focusPad, barHeight), BackgroundVec(style.Track), Corners(barHeight/2), ClickThrough))
+		Element(Attrs(CrossMid, FixSize(attrs.Width, barHeight), BackgroundVec(remainder), Corners(barHeight/2)))
+		Element(Attrs(Float(0, (height-barHeight)/2), FixSize(st.HandleX+r+focusPad, barHeight), BackgroundVec(track), Corners(barHeight/2), ClickThrough))
 		Container(Attrs(Float(st.HandleX+focusPad, focusPad), FixSize(r*2, r*2), NoClip, ClickThrough), func() {
-			Element(Attrs(FixSize(r*2, r*2), Corners(r), BackgroundVec(style.Handle), GradVec(style.HandleGradient), BorderWidth(1), BorderColorVec(style.HandleBorder), ClickThrough))
-			if st.FocusVisible {
+			if st.Active && !st.Disabled {
+				halo := track
+				if halo[3] <= 0 {
+					halo = focusRing
+				}
+				if halo[3] > 0 {
+					halo[3] = 0.25
+					haloR := r + focusPad
+					Element(Attrs(Float(-focusPad, -focusPad), FixSize(haloR*2, haloR*2), Corners(haloR),
+						BackgroundVec(halo), ClickThrough, NoAnimate))
+				}
+			}
+			handleAttrs := Attrs(FixSize(r*2, r*2), Corners(r), BackgroundVec(handle), GradVec(handleGrad), BorderWidth(handleBorderW), BorderColorVec(handleBorder), ClickThrough)
+			if !st.Disabled && handle[3] > 0 {
+				handleAttrs = AttrsWith(handleAttrs, BoxShadow(2))
+			}
+			Element(handleAttrs)
+			if st.FocusVisible && !st.Disabled {
 				widgetFocusOutline(Vec2{r * 2, r * 2}, r, focusRing)
 			}
 		})

@@ -45,7 +45,7 @@ Camera-specific code lives **only** in this package on mobile platforms.
 ```go
 var photo *image.RGBA
 
-if Button(SymImage, "Take photo") {
+if Button(IcoImage, "Take photo") {
     camera.TakePhoto(&photo, func(err error) {
         shirei.Post(func() {
             if err == nil && photo != nil {

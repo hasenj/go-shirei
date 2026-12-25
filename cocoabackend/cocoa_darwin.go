@@ -327,6 +327,14 @@ func produceFrame(w, h float64) {
 	flushAccessAction()
 
 	out := shirei.RunFrameFnLocked(currentWindow.frameFn)
+	parked := false
+	if currentWindow.pendingMousePark && currentWindow.mouseDownMask == 0 && !currentWindow.mouseInside {
+		currentWindow.pendingMousePark = false
+		currentWindow.mouseOffscreen = true
+		shirei.GetInputState().MousePoint = shirei.Vec2{-1, -1}
+		shirei.RequestNextFrame()
+		parked = true
+	}
 	if out.AccessChanged {
 		updateAccess(out.Access)
 	}
@@ -350,7 +358,13 @@ func produceFrame(w, h float64) {
 		openURL(out.OpenURL)
 	}
 
-	setWantsFrame(out.NextFrameRequested || len(currentWindow.accessPending) > 0)
+	prevCursor := currentWindow.lastCursor
+	currentWindow.lastCursor = out.Cursor
+	if out.Cursor != prevCursor && (currentWindow.mouseInside || currentWindow.mouseDownMask != 0) {
+		applyCocoaCursor(out.Cursor)
+	}
+
+	setWantsFrame(out.NextFrameRequested || len(currentWindow.accessPending) > 0 || parked)
 	currentWindow.frameHash = out.SurfacesHash
 }
 
@@ -363,6 +377,10 @@ func flushPendingFrameText() {
 	if currentWindow.pendingText != "" {
 		shirei.GetFrameInput().Text += currentWindow.pendingText
 		currentWindow.pendingText = ""
+	}
+	if len(currentWindow.pendingDroppedFiles) > 0 {
+		shirei.GetFrameInput().DroppedFiles = append(shirei.GetFrameInput().DroppedFiles, currentWindow.pendingDroppedFiles...)
+		currentWindow.pendingDroppedFiles = nil
 	}
 }
 
@@ -391,23 +409,69 @@ const (
 )
 
 func onMouse(x, y float64, action, button int) {
+	in := shirei.GetInputState()
+	fi := shirei.GetFrameInput()
 	np := shirei.Vec2{float32(x), float32(y)}
-	prev := shirei.GetInputState().MousePoint
-	shirei.GetFrameInput().Motion = shirei.Vec2Add(shirei.GetFrameInput().Motion, shirei.Vec2Sub(np, prev))
-	shirei.GetInputState().MousePoint = np
-	shirei.GetInputState().MouseButton = shirei.MouseButton(button)
+	prev := in.MousePoint
+	if !currentWindow.mouseOffscreen && prev != (shirei.Vec2{-1, -1}) {
+		fi.Motion = shirei.Vec2Add(fi.Motion, shirei.Vec2Sub(np, prev))
+	}
+	currentWindow.mouseOffscreen = false
+	currentWindow.pendingMousePark = false
+	in.MousePoint = np
 
+	var edge shirei.MouseAction
 	switch action {
 	case mouseDown:
-		shirei.GetFrameInput().Mouse = shirei.MouseClick
+		edge = shirei.MouseClick
 	case mouseUp:
-		shirei.GetFrameInput().Mouse = shirei.MouseRelease
+		edge = shirei.MouseRelease
+	default:
+		// mouseMove / mouseDrag must not clobber MouseButton if a click or
+		// release already arrived in this frame tick.
+		return
+	}
+	btn := shirei.MouseButton(button)
+	if fi.Mouse != 0 && in.MouseButton == btn {
+		fi.Mouse |= edge
+	} else {
+		fi.Mouse = edge
+	}
+	in.MouseButton = btn
+}
+
+func onMousePointNoJump(x, y float64) {
+	currentWindow.pendingMousePark = false
+	currentWindow.mouseOffscreen = false
+	shirei.GetInputState().MousePoint = shirei.Vec2{float32(x), float32(y)}
+}
+
+func onMouseLeave() {
+	currentWindow.mouseInside = false
+	if currentWindow.mouseDownMask != 0 {
+		return
+	}
+	currentWindow.pendingMousePark = false
+	currentWindow.mouseOffscreen = true
+	shirei.GetInputState().MousePoint = shirei.Vec2{-1, -1}
+}
+
+func onMouseUpEvent(x, y float64, button int) {
+	currentWindow.mouseDownMask &^= 1 << uint(button)
+	onMouse(x, y, mouseUp, button)
+	if !currentWindow.mouseInside && currentWindow.mouseDownMask == 0 {
+		currentWindow.pendingMousePark = true
 	}
 }
 
-func onScroll(dx, dy float64) {
-	shirei.GetFrameInput().Scroll = shirei.Vec2Add(shirei.GetFrameInput().Scroll,
-		shirei.Vec2{float32(dx), float32(dy)})
+func onScroll(dx, dy float64, phase shirei.ScrollPhase) {
+	fi := shirei.GetFrameInput()
+	delta := shirei.Vec2{float32(dx), float32(dy)}
+	fi.Scroll = shirei.Vec2Add(fi.Scroll, delta)
+	fi.ScrollPhase |= phase
+	if !phase.Has(shirei.ScrollPhaseMomentum) {
+		fi.ScrollDirect = shirei.Vec2Add(fi.ScrollDirect, delta)
+	}
 }
 
 func onWindowFocus(focused bool) {

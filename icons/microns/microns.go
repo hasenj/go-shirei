@@ -1,66 +1,43 @@
-package widgets
+// Package microns provides the supplemental Microns icon font and Sym* IconGlyph constants.
+// Importing this package registers the bundled font automatically.
+//
+// Acknowledgement:
+// Microns icon font is designed by Stephen Hutchings
+// Distributed under the terms of SIL Open Font License (OFL) version 1.1
+package microns
 
 import (
 	_ "embed"
 	"log"
 	"sync"
 
-	. "go.hasen.dev/shirei"
+	"go.hasen.dev/shirei"
+	"go.hasen.dev/shirei/widgets"
 )
-
-// Acknowledgement:
-// Microns icon font is designed by Stephen Hutchings
-// Distributed under the terms of SIL Open Font License (OFL) version 1.1
 
 //go:embed microns.ttf
 var micronBytes []byte
 
 var micronsOnce sync.Once
 
-// UseMicronFont registers the bundled Microns icon font. It runs
-// automatically when this package is imported — windowed and headless
-// renders alike — so apps never need to call it; it stays exported for
-// older code and repeated calls are no-ops.
+// UseMicronFont registers the bundled Microns icon font. It runs automatically
+// when this package is imported; repeated calls are no-ops.
 func UseMicronFont() {
 	micronsOnce.Do(func() {
-		if err := UseFontBytes(micronBytes); err != nil {
+		if err := shirei.UseFontBytes(micronBytes); err != nil {
 			log.Println(err)
 		}
+		widgets.RegisterIconFontScale("Microns", 1.28)
 	})
 }
 
 func init() { UseMicronFont() }
 
-// IconGlyph is a single icon: font family plus codepoint. Pairing them
-// prevents PUA codepoints from one icon font being drawn with another
-// (e.g. Microns SymRefresh and a custom font both using U+E796 for
-// different glyphs). Use Icon, or pass to Button / MenuItem as the icon.
-type IconGlyph struct {
-	Font string
-	Rune rune
+func micron(r rune) widgets.IconGlyph {
+	return widgets.IconGlyph{Font: "Microns", Rune: r}
 }
 
-// NoIcon is the zero IconGlyph. Pass it to Button / CtrlButton / MenuItem
-// when the control should have no leading icon.
-var NoIcon IconGlyph
-
-// Icon renders g with its font locked (no multi-font PUA fallback).
-// Zero glyphs (NoIcon / Rune == 0) draw nothing.
-func Icon(g IconGlyph, fns ...TextStyleFn) {
-	if g.Rune == 0 {
-		return
-	}
-	if g.Font != "" {
-		fns = append(fns, Fonts(g.Font))
-	}
-	DecorativeText(string(g.Rune), TextStyle(fns...))
-}
-
-func micron(r rune) IconGlyph {
-	return IconGlyph{Font: "Microns", Rune: r}
-}
-
-// The Sym* values below are Microns glyphs as IconGlyph (font + codepoint).
+// The Sym* values below are Microns glyphs as widgets.IconGlyph (font + codepoint).
 // Pass any of them to Icon, Button, MenuItem, etc.
 
 var SymArrowLeft = micron('\uE700')

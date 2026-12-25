@@ -36,9 +36,10 @@ var (
 	hasXRGB       bool
 	hasARGB       bool
 
-	seat          *wl.Seat
-	pointer       *wl.Pointer
-	pointerSerial uint32 // last pointer event serial (for cursor / CSD move+resize)
+	seat               *wl.Seat
+	pointer            *wl.Pointer
+	pointerSerial      uint32 // last pointer event serial (for CSD move+resize)
+	pointerEnterSerial uint32 // last wl_pointer.enter serial (required by set_shape / set_cursor)
 )
 
 // wlBuffer is one of the double-buffered wl_shm buffers the renderer draws into.
@@ -641,6 +642,11 @@ func drawFrame() {
 	}
 	if out.OpenURL != "" {
 		openURL(out.OpenURL)
+	}
+
+	currentWindow.frameCursor = out.Cursor
+	if pointerWindow == currentWindow {
+		syncWindowCursor(currentWindow)
 	}
 
 	if currentWindow.havePresented && out.SurfacesHash == currentWindow.lastPresentedHash && currentWindow.curW == currentWindow.presentW && currentWindow.curH == currentWindow.presentH && !currentWindow.hasAck {

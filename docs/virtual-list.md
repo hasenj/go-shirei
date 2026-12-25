@@ -85,8 +85,10 @@ VirtualListViewExt(listKey, VirtualListAttrs{
 | **ItemKey** | Stable unique key per row (id, not index). Used for row identity and scroll bookkeeping. |
 | **ItemHeight** | Height of row `i` at content `width`. **Optional** — see §4. |
 | **ItemView** | Builds row `i` at content `width`. Only called for rows that need to be laid out this frame (visible / probes). |
-| **OutScrollOffset** / **OutMaxScrollOffset** | Optional readouts after the list settles this frame (for pin policies, chrome, etc.). |
+| **ContentWidth** | Optional minimum row width (`> 0` enables 2D horizontal scrolling when wider than the viewport). |
+| **OutScrollOffset** / **OutScrollOffsetX** / **OutMaxScrollOffset** | Optional readouts after the list settles this frame (vertical/horizontal scroll offsets and max vertical scroll, for pin policies, header sync, etc.). |
 | **AvgSampleTop** / **AvgSampleBottom** | How many rows from each end feed the average-height total (see §5). Both zero → defaults. |
+| **KeyboardScroll** | Opt-in focusable viewport with Up/Down/PageUp/PageDown/Home/End (and Left/Right when `ContentWidth` overflows). |
 
 Put the list inside a **Viewport** (or a parent that already is one —
 `VirtualListView` installs a viewport on its root). Give it remaining space
@@ -370,8 +372,9 @@ The list is policy-free for pin-to-bottom:
 
 - `VirtualListView_ScrollToIndex` / `ScrollToIndexAt`
 - `VirtualListView_ScrollTo(listKey, offset)` — pixel Y; use with `OutScrollOffset` for fixed-height restore (Table)
+- `VirtualListView_ScrollToX(listKey, offset)` / `VirtualListView_ScrollByX(listKey, delta)` — horizontal scroll in pixels when `ContentWidth` overflows (pair with `OutScrollOffsetX`, or `TableAttrs.ScrollOffsetX` / `TreeAttrs.ScrollOffsetX`)
 - `VirtualListView_ScrollToEnd(listKey, margin)`
-- `VirtualListScrollIntoView(listKey, itemKey)`
+- `VirtualListScrollIntoView(listKey, itemKey)` / `VirtualListScrollIntoViewIndex(listKey, index)`
 
 Callers that pin (e.g. LogView) re-post commands each frame from
 `OutScrollOffset` / `OutMaxScrollOffset`. See `demos/vlist-pin`.

@@ -248,7 +248,7 @@ func (s *AppState) treePanel() {
 				Label("Tests", FontSize(14), FontWeight(WeightBold))
 				Filler(1)
 				if !s.findOpen {
-					if CtrlButton(SymSearch, "", true) {
+					if CtrlButton(IcoSearch, "", true) {
 						s.findOpen = true
 						s.findFocusReq = true
 					}
@@ -500,10 +500,10 @@ func (s *AppState) listFindBar() {
 		}
 		n := len(matches)
 		canNav := n > 0
-		if CtrlButton(SymArrowUp, "", canNav) {
+		if CtrlButton(IcoArrowUp, "", canNav) {
 			s.findStep(-1)
 		}
-		if CtrlButton(SymArrowDown, "", canNav) {
+		if CtrlButton(IcoArrowDown, "", canNav) {
 			s.findStep(+1)
 		}
 
@@ -537,7 +537,7 @@ func listFindClearButton() bool {
 		if PressAction() {
 			clicked = true
 		}
-		Icon(SymICross, FontSize(11), TextColor(0, 0, 45, 1))
+		Icon(IcoX, FontSize(11), TextColor(0, 0, 45, 1))
 	})
 	return clicked
 }
@@ -652,7 +652,7 @@ func snapIndicatorView(test treeTestView) {
 		if test.HasTrace && !test.SawReport {
 			clr = Vec4{210, 40, 45, 1}
 		}
-		Icon(SymImage, FontSize(13), TextColorVec(clr))
+		Icon(IcoImage, FontSize(13), TextColorVec(clr))
 	})
 }
 
@@ -842,12 +842,12 @@ func (s *AppState) snapViewer(pkgDir, testName string, snap SnapResult) {
 				}
 			}
 			if snap.Golden != "" {
-				if CtrlButton(SymFolder, "Golden", true) {
+				if CtrlButton(IcoFolder, "Golden", true) {
 					_ = revealPath(snap.Golden)
 				}
 			}
 			if snap.Actual != "" {
-				if CtrlButton(SymFolder, "Actual", true) {
+				if CtrlButton(IcoFolder, "Actual", true) {
 					_ = revealPath(snap.Actual)
 				}
 			}

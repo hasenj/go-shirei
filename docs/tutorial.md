@@ -1,8 +1,9 @@
 # Building Applications with Shirei
 
-This tutorial explains how to build a small utility-style GUI application with
-Shirei. It is meant to be readable by humans, while still being practical enough
-for AI coding sessions to use as a guide.
+This tutorial explains how to build GUI applications with Shirei — from small
+utilities to rich data browsers and editors. It is meant to be readable by
+humans, while still being practical enough for AI coding sessions to use as a
+guide.
 
 Good example programs to study, referenced throughout:
 
@@ -58,7 +59,7 @@ You do not create a button object once and attach callbacks to it. Instead, you
 write the button where it belongs in the current interface:
 
 ```go
-if Button(SymRefresh, "Refresh") {
+if Button(IcoRefreshCw, "Refresh") {
     refreshData()
 }
 ```
@@ -481,17 +482,22 @@ Structure and sizing:
 | `Gap(n)` | space between children |
 | `Pad(n)` / `Pad2(v,h)` / `Pad4(t,r,b,l)` | padding |
 | `Spacing(n)` | shorthand: `Gap(n)` + `Pad(n)` |
-| `Grow(n)` | take remaining main-axis space |
+| `Grow(n)` / `Shrink(n)` | take remaining main-axis space / opt-in flex shrinking when overflowing |
 | `Expand` | fill the cross axis |
 | `FixWidth/FixHeight/FixSize` | exact size |
 | `MinWidth/MinHeight/MinSize`, `MaxWidth/MaxHeight` | constraints (cross-axis max cascades; see above) |
+| `AspectRatio(r)` | lock width/height ratio from the constrained axis |
 | `UnsetMaxCross` | clear cascaded cross-axis max (`Attrs` or `ModAttrs`) |
 | `Clip` | clip overflowing content (paint only; does not by itself stop measuring larger) |
-| `Wrap` | wrap children into lines |
+| `Wrap`, `CrossGap(g)` | wrap children into lines, with optional separate cross-axis line gap |
+| `Grid(cols)` / `GridTracks(...)` / `GridGap(c, r)` | 2D grid layout with fixed/flexible tracks and column spans |
 | `Extrinsic` | size from constraints only — content neither inflates nor defines size (all axes); see sizing above |
 | `Viewport` | bundle: `Extrinsic`+`Grow(1)`+`Expand`+`Clip`+`NoAnimate` — fill/scroll panel, not every chrome row |
 | `Center` / `CrossMid` | center children (both axes / cross axis) |
 | `CrossAlign(...)`/`MainAlign(...)`/`SelfAlign(...)` | cross/main/self alignment |
+| `MainSpaceBetween` / `MainSpaceAround` / `MainSpaceEvenly` | distribute remaining main-axis space between/around children |
+| `Offset(x, y)` | visual offset in flow without affecting sibling layout |
+| `Sticky` / `StickyTop(n)` / `StickyLeft(n)` / `StickyBottom(n)` / `StickyRight(n)` | stick to a scroll viewport edge while scrolling |
 | `Float(x, y)` | position by hand within the parent (skips flow layout) |
 | `InFront` / `Behind` / `Z(n)` | z-ordering |
 
@@ -501,9 +507,13 @@ Appearance:
 |---|---|
 | `Background(h, s, l, a)` | background color, HSLA |
 | `Grad(dh, ds, dl, da)` | vertical gradient as a *delta* from the background color |
+| `GradAngle(rad)` / `RadialGrad` / `RadialGradAt(cx, cy)` | angled linear and radial gradients |
 | `Corners(r)` / `Corners4(...)` | corner rounding |
-| `BorderWidth(w)`, `BorderColor(h, s, l, a)` | border width and color |
-| `BoxShadow(blur)` | drop shadow |
+| `BorderWidth(w)` / `BorderWidth4(t, r, b, l)` | uniform or per-side border widths |
+| `BorderColor(h, s, l, a)` | border color |
+| `DashedBorder` / `DottedBorder` | dashed or dotted border stroke |
+| `BoxShadow(blur)` / `ShadowColor(h, s, l, a)` / `InsetShadow(r)` | outer, colored, and inset shadows |
+| `SetImageFit(...)` / `Image9SliceInsets(...)` | image fit modes (`ImageFitContain`, `ImageFitCover`, …) and 9-slice scaling (see also `Image9Slice` / `DrawCanvas`) |
 | `Trans(a)` | transparency applied to the whole subtree |
 
 Text style (on containers; full story in §5):
@@ -520,7 +530,11 @@ Behavior:
 | `NoAnimate` / `YesAnimate` | opt out of / back into implicit animation (`NoAnimate` cascades; re-enable with `ModAttrs(YesAnimate)`) |
 | `ClickThrough` | exempt from hit-testing (tooltips, overlays); cascades |
 | `NoClickThrough` | opt back into hit-testing under a `ClickThrough` parent |
+| `Cursor(c)` | native pointer cursor shape on hover/drag (`CursorPointer`, `CursorText`, `CursorResizeEW`, …) |
 | `Focusable` | participates in tab-cycling focus |
+| `AcceptTab` | deliver Tab key to this focused control instead of cycling focus |
+| `TabAfter(id)` | control Tab focus ordering relative to another container |
+| `FocusTrap` | keep Tab cycling inside a modal/overlay subtree (stacks and restores focus on close) |
 
 From `widgets`, two layout helpers you will use in every toolbar:
 
@@ -634,20 +648,23 @@ Text("The word orange is colored.", TextStyle(),
 discovered automatically, with per-rune fallback — CJK and bidi text work out
 of the box).
 
-Shirei also bundles two icon fonts — **Typicons** and **Microns** — as
-`IconGlyph` values in `widgets` (`TypArrowUpThick`, `TypFolderOpen`,
-`SymRefresh`, …; see `widgets/typicons.go` and `widgets/microns.go`).
-Each value pairs a font family with a codepoint so PUA icons from different
-fonts cannot be mixed. Render one with `Icon(TypFolderOpen)`, or pass it to
-widgets that take an `IconGlyph`: `Button(SymRefresh, "Refresh")`, with
-`NoIcon` meaning no icon. For a custom icon font, register it with
-`UseFontBytes` and define your own `IconGlyph{Font: "…", Rune: …}` values.
-The bundled fonts register themselves when the `widgets` package is
-imported, so they work everywhere — windowed and headless (`--png`,
-snapshot tests) alike. To find an icon, run `examples/icons`: a filterable
-gallery of the full set, each glyph next to its name.
+Shirei bundles the **Lucide** icon font as `IconGlyph` values in `widgets`
+(`IcoArrowUp`, `IcoFolderOpen`, `IcoRefreshCw`, `IcoCopy`, …; see
+`widgets/lucide_gen.go`). Each value pairs a font family with a codepoint so
+PUA icons from different fonts never collide. Render one with
+`Icon(IcoFolderOpen)` — `Icon` optically scales and vertically centers the
+glyph inside a box matching the current `FontSize`, so icons align naturally
+beside text — or pass it to widgets that take an `IconGlyph`:
+`Button(IcoRefreshCw, "Refresh")`, with `NoIcon` meaning no icon. Supplemental
+icon sets live in `shirei/icons/remix` (`Ri*`), `shirei/icons/microns` (`Sym*`),
+and `shirei/icons/typicons` (`Typ*`); for a custom icon font, register it with
+`UseFontBytes` and define your own `IconGlyph{Font: "…", Rune: …}` values (plus
+`RegisterIconFontScale` if its glyphs use a non-standard em fill). Bundled and
+supplemental sets register themselves on import, so they work in windowed and
+headless (`--png`, snapshot tests) modes alike. To browse and search icons, run
+`examples/icons`.
 
-A typical utility-app palette: dark header, light toolbar, medium-light table
+A typical app palette: dark header, light toolbar, medium-light table
 header, alternating light rows, light detail panel.
 
 ## 6. Interaction
@@ -728,10 +745,11 @@ those are ordinary app code over the contact table if you need them.
 
 ### Scrolling
 
-Inside any clipped container, `ScrollOnInput()` applies wheel/trackpad input
-to the container's scroll offset, and `ScrollBars()` draws a floating modern
-overlay scrollbar (transparent track, thin thumb; override with
-`SetDefaultScrollBar` / `ScrollBarExt`):
+Inside any clipped container, `ScrollOnInput()` applies 2D wheel/trackpad input
+(including Shift+Wheel for horizontal scrolling) to the container's scroll
+offset, and `ScrollBars()` draws floating modern overlay scrollbars on whichever
+axes overflow, with automatic corner-gap handling when both axes scroll
+(override with `SetDefaultScrollBar` / `ScrollBarExt`):
 
 ```go
 Container(Attrs(Viewport), func() {
@@ -799,7 +817,7 @@ button call:
 ```go
 NextButtonType(ButtonPrimary)
 NextButtonDisabled(!canSave)
-if Button(SymPass, "Save") {
+if Button(IcoCircleCheck, "Save") {
     save()
 }
 Button(NoIcon, "Cancel")
@@ -833,7 +851,7 @@ it at the end of the frame. So "copy" is just another thing a widget does
 inline (see `LogView`'s hover copy button, or `examples/icons`):
 
 ```go
-if CtrlButton(SymCopy, "Copy name", true) {
+if CtrlButton(IcoCopy, "Copy name", true) {
     RequestTextCopy(selected.Name)
 }
 ```
@@ -844,16 +862,21 @@ which is how `TextInput` gets paste without special cases.
 
 ### Popups, menus, tooltips
 
-`MenuButton`/`MenuItem` and `PopupPanel(&open, anchorId, attrs, fn)` build
-floating panels anchored to an element; they render at the root, above
-everything, automatically (§2). Any value you used as a container key — or the
-`ContainerId` handle returned by `Container`/`ContainerWithKey`, or `CurrentId()` —
-works as an anchor.
+`MenuButton`/`MenuItem`/`SubMenu`, `ContextMenu` (right-click menus), `Tooltip`
+(hover tooltips with delay and edge flipping), and `PopupPanel(&open, anchorId,
+attrs, fn)` build floating panels anchored to an element; they render at the
+root, above everything, automatically (§2). Any value you used as a container
+key — or the `ContainerId` handle returned by `Container`/`ContainerWithKey`,
+or `CurrentId()` — works as an anchor.
 
 Widgets to reach for: `Button`/`CtrlButton`, `CheckBox`, `OptionButton`,
-`ToggleSwitch`, `Slider`, `TextInput`, `DirectoryBrowse`, `Table`,
-`VirtualListView`, `LogView`, `LargeText`, `Link`, `DebugPanel`/`DebugVar`,
-and drag-and-drop (`DragAndDrop` / `CanDropHere` — [drag-drop.md](drag-drop.md)).
+`ToggleSwitch`, `Select`, `Slider`, `SpinBox`, `ProgressBar`, `Spinner`,
+`TextInput`/`TextArea`, `SelectableText`/`RichText`, `SplitPane`,
+`ConfirmDialog`/`AlertDialog`, `DirectoryBrowse`/`FileBrowserModal`, `Table`,
+`TreeView`, `VirtualListView`, `ColorPicker`/`ColorPickerButton`, `DatePicker`,
+`LogView`, `LargeText`, `Link`, `DrawCanvas`, `DebugPanel`/`DebugVar`, and
+drag-and-drop (`DragAndDrop` / `CanDropHere` — [drag-drop.md](drag-drop.md)).
+Run `go run ./demos/workbench` to explore them together.
 
 ### Widget commands
 
@@ -1105,9 +1128,13 @@ Table(nil, 30, columns, appData.items, func(it *Item) any { return it }, 1)
 ```
 
 You get clickable sortable headers, aligned columns (one flexible column,
-the rest fixed-width), and virtualization for free. The `rowKey` function
-must return a stable unique identity per row — the row pointer, per §7. The
-last argument picks the initial sort column.
+the rest fixed-width), draggable column resizing with double-click auto-fit,
+synchronized horizontal scrolling, and virtualization for free. The `rowKey`
+function must return a stable unique identity per row — the row pointer, per
+§7. The last argument picks the initial sort column. Use `TableExt` when you
+want built-in single or multi-row selection and keyboard row navigation
+(`TableAttrs.Selection`), caller-owned column widths (`ColumnWidths`), or
+explicit horizontal scroll tracking (`ScrollOffsetX`).
 
 For fully custom lists (non-uniform rows, custom cells), drop down to
 `VirtualListView`:
@@ -1132,9 +1159,9 @@ argument (`VirtualListView(pane, …)`) and `VirtualListScrollIntoView(pane,
 rowPtr)` brings a row into view on the next render, minimally — keyboard
 selection's best friend (see §6, Widget commands).
 
-Rows in the list do need to have uniform height, so the list view is *not*
+Rows in the list do not need to have uniform height, so the list view is *not*
 restricted to rendering uniform rows. For example, it can be used to render
-a document structure where some elements are headers, some are pargraphs, some
+a document structure where some elements are headers, some are paragraphs, some
 are images, etc.
 
 ## 10. Selection

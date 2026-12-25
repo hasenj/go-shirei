@@ -5,19 +5,22 @@ package gpurender
 import (
 	"image"
 	"image/color"
+	"math"
 
 	"go.hasen.dev/shirei"
 )
 
-// Draw list: fills, vertical gradients, borders, rect+rounded clip, group
-// alpha, glyphs, images. Rounded fills/borders use CPU corner-mask stamps
-// (same decompose as softrender). Rounded clip is an SDF in the shader.
+// Draw list: fills, linear/radial gradients, per-side/dashed/dotted borders,
+// rect+rounded clip, group alpha, glyphs, fitted/9-slice images. Rounded fills
+// and solid borders use CPU corner-mask stamps (same decompose as softrender).
+// Rounded dashed corners use analytic SDF (texDashCorner). Rounded clip is an SDF.
 
 type Quad struct {
 	X, Y, W, H     float32
 	U, V, UW, VH   float32
 	R, G, B, A     float32
 	R2, G2, B2, A2 float32
+	P0, P1, P2, P3 float32
 }
 
 type Batch struct {
@@ -97,7 +100,7 @@ func (b *builder) build(surfaces []shirei.Surface, runs []shirei.GlyphRun, scale
 }
 
 func coversViewportOpaque(s *shirei.Surface, b *builder) bool {
-	if s.Stroke != 0 || s.ImageId != 0 || s.GlyphId != 0 || s.GlyphRunCount != 0 || s.Transparency != 0 {
+	if s.Stroke != 0 || s.Stroke4 != (shirei.Vec4{}) || s.ImageId != 0 || s.GlyphId != 0 || s.GlyphRunCount != 0 || s.Transparency != 0 {
 		return false
 	}
 	if s.Corners != (shirei.Vec4{}) || s.Color1[3] < 1 || s.Color2[3] < 1 {
@@ -168,7 +171,7 @@ func (b *builder) contentVisible(s *shirei.Surface) bool {
 		return true
 	case s.ImageId > 0:
 		return true
-	case s.Stroke > 0:
+	case s.Stroke > 0 || s.Stroke4 != (shirei.Vec4{}):
 		return true
 	case s.Color2 != s.Color1:
 		return true
@@ -187,11 +190,86 @@ func (b *builder) emit(s *shirei.Surface) {
 		b.emitGlyph(&g, b.glyphColor(g.Color))
 	case s.ImageId > 0:
 		b.emitImage(s)
-	case s.Stroke > 0:
+	case s.Stroke > 0 || s.Stroke4 != (shirei.Vec4{}):
 		b.emitBorder(s)
 	default:
 		b.emitFill(s)
 	}
+}
+
+type gradSpec struct {
+	active   bool
+	isRadial bool
+	cx, cy   float32
+	dx, dy   float32
+	invDenom float32
+	invRx    float32
+	invRy    float32
+}
+
+func makeGradSpec(full image.Rectangle, s *shirei.Surface, active bool) gradSpec {
+	if !active {
+		return gradSpec{}
+	}
+	fw, fh := float32(full.Dx()), float32(full.Dy())
+	fx, fy := float32(full.Min.X), float32(full.Min.Y)
+	if s.GradType == shirei.GradRadial {
+		var invRx, invRy float32
+		if fw > 0 {
+			invRx = 2 / fw
+		}
+		if fh > 0 {
+			invRy = 2 / fh
+		}
+		return gradSpec{
+			active:   true,
+			isRadial: true,
+			cx:       fx + (0.5+s.GradOffset[0])*fw,
+			cy:       fy + (0.5+s.GradOffset[1])*fh,
+			invRx:    invRx,
+			invRy:    invRy,
+		}
+	}
+	dx := float32(math.Sin(float64(s.GradAngle)))
+	dy := float32(math.Cos(float64(s.GradAngle)))
+	adx, ady := dx, dy
+	if adx < 0 {
+		adx = -adx
+	}
+	if ady < 0 {
+		ady = -ady
+	}
+	denom := fw*adx + fh*ady
+	var invDenom float32
+	if denom > 0 {
+		invDenom = 1 / denom
+	}
+	return gradSpec{
+		active:   true,
+		cx:       fx + 0.5*fw,
+		cy:       fy + 0.5*fh,
+		dx:       dx,
+		dy:       dy,
+		invDenom: invDenom,
+	}
+}
+
+func (g gradSpec) paramFor(sub image.Rectangle) (p0, p1, p2, p3 float32) {
+	if !g.active {
+		return 0, 0, 0, 0
+	}
+	sx0, sy0 := float32(sub.Min.X), float32(sub.Min.Y)
+	if g.isRadial {
+		return (sx0 - g.cx) * g.invRx, (sy0 - g.cy) * g.invRy,
+			float32(sub.Dx()) * g.invRx, float32(sub.Dy()) * g.invRy
+	}
+	rawT := func(px, py float32) float32 {
+		return 0.5 + ((px-g.cx)*g.dx+(py-g.cy)*g.dy)*g.invDenom
+	}
+	p0 = rawT(sx0, sy0)
+	p1 = rawT(float32(sub.Max.X), sy0) - p0
+	p2 = rawT(sx0, float32(sub.Max.Y)) - p0
+	return p0, p1, p2, 0
 }
 
 func (b *builder) emitFill(s *shirei.Surface) {
@@ -202,16 +280,17 @@ func (b *builder) emitFill(s *shirei.Surface) {
 		c2 = shirei.HSLAColor(s.Color2)
 	}
 	dr := b.devRect(s.Rect)
+	gs := makeGradSpec(dr, s, grad)
 	if s.Corners == (shirei.Vec4{}) {
-		b.appendFillRect(dr, dr, c1, c2, grad)
+		b.appendFillRectGrad(dr, c1, c2, gs)
 		return
 	}
 	ni, nc := b.decompose(dr, s.Corners)
 	for i := 0; i < ni; i++ {
-		b.appendFillRect(b.interiorBuf[i], dr, c1, c2, grad)
+		b.appendFillRectGrad(b.interiorBuf[i], c1, c2, gs)
 	}
 	for i := 0; i < nc; i++ {
-		b.appendCorner(&b.cornerBuf[i], dr, c1, c2, grad, 0)
+		b.appendCorner(&b.cornerBuf[i], c1, c2, gs, 0, 0)
 	}
 }
 
@@ -332,28 +411,95 @@ func (b *builder) emitImage(s *shirei.Surface) {
 		return
 	}
 
-	dwl, dhl := s.Rect.Size[0], s.Rect.Size[1]
-	if s.ImageScale {
-		fit := s.Rect.Size[1] / float32(ih)
-		dwl, dhl = float32(iw)*fit, float32(ih)*fit
+	pushedClip := false
+	if s.Corners != (shirei.Vec4{}) {
+		b.clipStack = append(b.clipStack, clipFrame{
+			scissor: b.clip,
+			shape:   b.curShape,
+			radii:   b.curRadii,
+			round:   b.curRound,
+		})
+		dr := b.devRect(s.Rect)
+		b.clip = b.clip.Intersect(dr)
+		b.curRound = true
+		b.curShape = dr
+		b.curRadii = b.deviceRadii(dr, s.Corners)
+		b.clipGen++
+		pushedClip = true
 	}
-	x0 := int(shirei.Roundf32(s.Rect.Origin[0] * b.scale))
-	y0 := int(shirei.Roundf32(s.Rect.Origin[1] * b.scale))
-	dw := int(shirei.Roundf32(dwl * b.scale))
-	dh := int(shirei.Roundf32(dhl * b.scale))
+	if pushedClip {
+		defer func() {
+			prev := b.clipStack[len(b.clipStack)-1]
+			b.clipStack = b.clipStack[:len(b.clipStack)-1]
+			b.clip = prev.scissor
+			b.curRound = prev.round
+			b.curShape = prev.shape
+			b.curRadii = prev.radii
+			b.clipGen++
+		}()
+	}
+
+	a := b.alpha
+	if s.ImageSlice != (shirei.Vec4{}) {
+		var cells [9]shirei.ImageSliceCell
+		n := shirei.ResolveImage9Slice(s, iw, ih, b.scale, image.Point{}, &cells)
+		fiw, fih := float32(iw), float32(ih)
+		for i := 0; i < n; i++ {
+			cell := cells[i]
+			u0, u1 := float32(cell.Src.Min.X)/fiw, float32(cell.Src.Max.X)/fiw
+			v0, v1 := float32(cell.Src.Min.Y)/fih, float32(cell.Src.Max.Y)/fih
+			// Inset stretched middle segment UVs by half a texel to prevent
+			// linear-sampler bleed across corner seams.
+			if cell.Col == 1 {
+				if cell.Src.Dx() == 1 {
+					mid := (float32(cell.Src.Min.X) + 0.5) / fiw
+					u0, u1 = mid, mid
+				} else if cell.Src.Dx() > 1 {
+					u0 += 0.5 / fiw
+					u1 -= 0.5 / fiw
+				}
+			}
+			if cell.Row == 1 {
+				if cell.Src.Dy() == 1 {
+					mid := (float32(cell.Src.Min.Y) + 0.5) / fih
+					v0, v1 = mid, mid
+				} else if cell.Src.Dy() > 1 {
+					v0 += 0.5 / fih
+					v1 -= 0.5 / fih
+				}
+			}
+			b.appendQuad(Quad{
+				X: float32(cell.Dst.Min.X), Y: float32(cell.Dst.Min.Y),
+				W: float32(cell.Dst.Dx()), H: float32(cell.Dst.Dy()),
+				U: u0, V: v0, UW: u1 - u0, VH: v1 - v0,
+				R: 1, G: 1, B: 1, A: a,
+				R2: 1, G2: 1, B2: 1, A2: a,
+			}, texImage, int32(s.ImageId))
+		}
+		return
+	}
+
+	dst, srcUV := shirei.ResolveImagePlacement(s, iw, ih)
+	if dst.Size[0] <= 0 || dst.Size[1] <= 0 {
+		return
+	}
+	x0 := int(shirei.Roundf32(dst.Origin[0] * b.scale))
+	y0 := int(shirei.Roundf32(dst.Origin[1] * b.scale))
+	dw := int(shirei.Roundf32(dst.Size[0] * b.scale))
+	dh := int(shirei.Roundf32(dst.Size[1] * b.scale))
 	if dw <= 0 || dh <= 0 {
 		return
 	}
+	fullUV := srcUV.Origin == (shirei.Vec2{}) && srcUV.Size == (shirei.Vec2{1, 1})
 	// Pre-scaled ImageScale stamps may land 1px off; snap to the bitmap.
 	// Shadows size the quad from the card rect, not the stamp pixels.
-	if s.ImageScale && absInt(dw-iw) <= 1 && absInt(dh-ih) <= 1 {
+	if s.ImageFit == shirei.ImageFitAuto && s.ImageScale && fullUV && absInt(dw-iw) <= 1 && absInt(dh-ih) <= 1 {
 		dw, dh = iw, ih
 	}
-	a := b.alpha
 	b.appendQuad(Quad{
 		X: float32(x0), Y: float32(y0),
 		W: float32(dw), H: float32(dh),
-		U: 0, V: 0, UW: 1, VH: 1,
+		U: srcUV.Origin[0], V: srcUV.Origin[1], UW: srcUV.Size[0], VH: srcUV.Size[1],
 		R: 1, G: 1, B: 1, A: a,
 		R2: 1, G2: 1, B2: 1, A2: a,
 	}, texImage, int32(s.ImageId))
@@ -368,52 +514,155 @@ func absInt(v int) int {
 
 func (b *builder) emitBorder(s *shirei.Surface) {
 	c := shirei.HSLAColor(s.Color1)
-	dr := b.devRect(s.Rect)
-	si := int(s.Stroke*b.scale + 0.5)
-	if si < 1 {
-		si = 1
+	if c.A == 0 {
+		return
 	}
+	st, sr, sb, sl := shirei.BorderResolveWidths(s, b.scale)
+	if st == 0 && sr == 0 && sb == 0 && sl == 0 {
+		return
+	}
+	dr := b.devRect(s.Rect)
 	ox0, oy0, ox1, oy1 := dr.Min.X, dr.Min.Y, dr.Max.X, dr.Max.Y
-	if s.Corners == (shirei.Vec4{}) {
-		ix0, iy0 := ox0+si, oy0+si
-		ix1, iy1 := ox1-si, oy1-si
-		if ix1 <= ix0 || iy1 <= iy0 {
-			b.appendFillRect(image.Rect(ox0, oy0, ox1, oy1), dr, c, c, false)
-			return
-		}
-		b.appendFillRect(image.Rect(ox0, oy0, ox1, iy0), dr, c, c, false)
-		b.appendFillRect(image.Rect(ox0, iy1, ox1, oy1), dr, c, c, false)
-		b.appendFillRect(image.Rect(ox0, iy0, ix0, iy1), dr, c, c, false)
-		b.appendFillRect(image.Rect(ix1, iy0, ox1, iy1), dr, c, c, false)
+	if ox1 <= ox0 || oy1 <= oy0 {
 		return
 	}
 
-	maxr := float32(min(ox1-ox0, oy1-oy0)) / 2
-	rd := func(v float32) int {
-		d := int(v*b.scale + 0.5)
-		if float32(d) > maxr {
-			d = int(maxr)
+	var tl, tr, br, bl int
+	if s.Corners != (shirei.Vec4{}) {
+		maxr := float32(min(ox1-ox0, oy1-oy0)) / 2
+		rd := func(v float32) int {
+			d := int(v*b.scale + 0.5)
+			if float32(d) > maxr {
+				d = int(maxr)
+			}
+			if d < 0 {
+				d = 0
+			}
+			return d
 		}
-		if d < 0 {
-			d = 0
-		}
-		return d
+		tl, tr, br, bl = rd(s.Corners[0]), rd(s.Corners[1]), rd(s.Corners[2]), rd(s.Corners[3])
 	}
-	tl, tr, br, bl := rd(s.Corners[0]), rd(s.Corners[1]), rd(s.Corners[2]), rd(s.Corners[3])
+
+	if s.BorderStyle == shirei.BorderDashed {
+		a := float32(c.A) / 255 * b.alpha
+		if a == 0 {
+			return
+		}
+		cr, cg, cb := float32(c.R)/255, float32(c.G)/255, float32(c.B)/255
+		shirei.EmitDashedBorder(dr, tl, tr, br, bl, st, sr, sb, sl,
+			func(rect image.Rectangle) {
+				b.appendFillRectSolid(rect, c)
+			},
+			func(spec shirei.DashCornerSpec) {
+				if spec.Box.Empty() {
+					return
+				}
+				b.appendQuad(Quad{
+					X: float32(spec.Box.Min.X), Y: float32(spec.Box.Min.Y),
+					W: float32(spec.Box.Dx()), H: float32(spec.Box.Dy()),
+					U: spec.U, V: spec.V, UW: spec.UW, VH: spec.VH,
+					R: cr, G: cg, B: cb, A: a,
+					R2: spec.Rad, G2: spec.SH, B2: spec.SV, A2: spec.StartPhase,
+					P0: spec.DashLen, P1: spec.GapLen, P2: spec.SignedRMid, P3: 0,
+				}, texDashCorner, 0)
+			},
+		)
+		return
+	}
+
+	if s.BorderStyle == shirei.BorderDotted {
+		shirei.EmitDottedBorder(dr, tl, tr, br, bl, st, sr, sb, sl,
+			func(box image.Rectangle, d int) {
+				slot, ok := packCircle(d)
+				if !ok {
+					gpu.failed = true
+					return
+				}
+				b.appendCoverageGrad(box, slot, false, false, c, c, gradSpec{})
+			},
+		)
+		return
+	}
+
+	// Solid borders: square case.
+	if tl == 0 && tr == 0 && br == 0 && bl == 0 {
+		if s.Stroke4 == (shirei.Vec4{}) {
+			si := st
+			ix0, iy0 := ox0+si, oy0+si
+			ix1, iy1 := ox1-si, oy1-si
+			if ix1 <= ix0 || iy1 <= iy0 {
+				b.appendFillRectSolid(dr, c)
+				return
+			}
+			b.appendFillRectSolid(image.Rect(ox0, oy0, ox1, iy0), c)
+			b.appendFillRectSolid(image.Rect(ox0, iy1, ox1, oy1), c)
+			b.appendFillRectSolid(image.Rect(ox0, iy0, ix0, iy1), c)
+			b.appendFillRectSolid(image.Rect(ix1, iy0, ox1, iy1), c)
+			return
+		}
+		topY1 := min(oy1, oy0+st)
+		botY0 := max(topY1, oy1-sb)
+		leftX1 := min(ox1, ox0+sl)
+		rightX0 := max(leftX1, ox1-sr)
+		if st > 0 {
+			b.appendFillRectSolid(image.Rect(ox0, oy0, ox1, topY1), c)
+		}
+		if sb > 0 {
+			b.appendFillRectSolid(image.Rect(ox0, botY0, ox1, oy1), c)
+		}
+		if sl > 0 {
+			b.appendFillRectSolid(image.Rect(ox0, topY1, leftX1, botY0), c)
+		}
+		if sr > 0 {
+			b.appendFillRectSolid(image.Rect(rightX0, topY1, ox1, botY0), c)
+		}
+		return
+	}
+
+	// Solid borders: rounded case (uniform or per-side).
 	tlcx, tlcy := ox0+tl, oy0+tl
 	trcx, trcy := ox1-tr, oy0+tr
 	brcx, brcy := ox1-br, oy1-br
 	blcx, blcy := ox0+bl, oy1-bl
-	b.appendFillRect(image.Rect(tlcx, oy0, trcx, oy0+si), dr, c, c, false)
-	b.appendFillRect(image.Rect(blcx, oy1-si, brcx, oy1), dr, c, c, false)
-	b.appendFillRect(image.Rect(ox0, tlcy, ox0+si, blcy), dr, c, c, false)
-	b.appendFillRect(image.Rect(ox1-si, trcy, ox1, brcy), dr, c, c, false)
 
-	ring := func(cx, cy, rad int, fh, fv bool) {
-		if rad <= 0 {
+	topY1 := min(oy1, oy0+st)
+	botY0 := max(topY1, oy1-sb)
+	leftX1 := min(ox1, ox0+sl)
+	rightX0 := max(leftX1, ox1-sr)
+
+	leftY0, leftY1 := tlcy, blcy
+	if tl == 0 {
+		leftY0 = topY1
+	}
+	if bl == 0 {
+		leftY1 = botY0
+	}
+	rightY0, rightY1 := trcy, brcy
+	if tr == 0 {
+		rightY0 = topY1
+	}
+	if br == 0 {
+		rightY1 = botY0
+	}
+
+	if st > 0 && trcx > tlcx {
+		b.appendFillRectSolid(image.Rect(tlcx, oy0, trcx, topY1), c)
+	}
+	if sb > 0 && brcx > blcx {
+		b.appendFillRectSolid(image.Rect(blcx, botY0, brcx, oy1), c)
+	}
+	if sl > 0 && leftY1 > leftY0 {
+		b.appendFillRectSolid(image.Rect(ox0, leftY0, leftX1, leftY1), c)
+	}
+	if sr > 0 && rightY1 > rightY0 {
+		b.appendFillRectSolid(image.Rect(rightX0, rightY0, ox1, rightY1), c)
+	}
+
+	ring := func(cx, cy, rad, sH, sV int, fh, fv bool) {
+		if rad <= 0 || (sH <= 0 && sV <= 0) {
 			return
 		}
-		slot, ok := packCorner(rad, si)
+		slot, ok := packCorner(rad, sH, sV)
 		if !ok {
 			gpu.failed = true
 			return
@@ -430,12 +679,12 @@ func (b *builder) emitBorder(s *shirei.Surface) {
 		default:
 			box = image.Rect(cx-n, cy, cx, cy+n)
 		}
-		b.appendCoverage(box, slot, fh, fv, c, c)
+		b.appendCoverageGrad(box, slot, fh, fv, c, c, gradSpec{})
 	}
-	ring(tlcx, tlcy, tl, false, false)
-	ring(trcx, trcy, tr, true, false)
-	ring(brcx, brcy, br, true, true)
-	ring(blcx, blcy, bl, false, true)
+	ring(tlcx, tlcy, tl, sl, st, false, false)
+	ring(trcx, trcy, tr, sr, st, true, false)
+	ring(brcx, brcy, br, sr, sb, true, true)
+	ring(blcx, blcy, bl, sl, sb, false, true)
 }
 
 func (b *builder) decompose(dr image.Rectangle, corners shirei.Vec4) (ni, nc int) {
@@ -488,85 +737,65 @@ func (b *builder) decompose(dr image.Rectangle, corners shirei.Vec4) (ni, nc int
 	return ni, nc
 }
 
-func (b *builder) appendCorner(cp *cornerPlace, full image.Rectangle, c1, c2 color.NRGBA, grad bool, stroke int) {
-	slot, ok := packCorner(cp.rad, stroke)
+func (b *builder) appendCorner(cp *cornerPlace, c1, c2 color.NRGBA, gs gradSpec, sH, sV int) {
+	slot, ok := packCorner(cp.rad, sH, sV)
 	if !ok {
 		gpu.failed = true
 		return
 	}
-	top, bot := c1, c2
-	if grad {
-		top, bot = bandColors(full, cp.rect.Min.Y, cp.rect.Max.Y, c1, c2)
-	}
-	b.appendCoverage(cp.rect, slot, cp.flipH, cp.flipV, top, bot)
+	b.appendCoverageGrad(cp.rect, slot, cp.flipH, cp.flipV, c1, c2, gs)
 }
 
-func (b *builder) appendCoverage(box image.Rectangle, slot atlasSlot, fh, fv bool, c1, c2 color.NRGBA) {
+func (b *builder) appendCoverageGrad(box image.Rectangle, slot atlasSlot, fh, fv bool, c1, c2 color.NRGBA, gs gradSpec) {
 	if box.Empty() {
 		return
 	}
 	u, v, uw, vh := flipUV(slot, fh, fv)
 	a := b.alpha
+	p0, p1, p2, p3 := gs.paramFor(box)
 	q := Quad{
 		X: float32(box.Min.X), Y: float32(box.Min.Y),
 		W: float32(box.Dx()), H: float32(box.Dy()),
 		U: u, V: v, UW: uw, VH: vh,
 		R: float32(c1.R) / 255, G: float32(c1.G) / 255, B: float32(c1.B) / 255, A: float32(c1.A) / 255 * a,
 		R2: float32(c2.R) / 255, G2: float32(c2.G) / 255, B2: float32(c2.B) / 255, A2: float32(c2.A) / 255 * a,
+		P0: p0, P1: p1, P2: p2, P3: p3,
 	}
 	if q.A == 0 && q.A2 == 0 {
 		return
 	}
-	b.appendQuad(q, texGlyph, 0)
+	kind := texGlyph
+	if gs.active && gs.isRadial {
+		kind = texGlyphRadial
+	}
+	b.appendQuad(q, kind, 0)
 }
 
-func (b *builder) appendFillRect(dr, full image.Rectangle, c1, c2 color.NRGBA, grad bool) {
+func (b *builder) appendFillRectSolid(dr image.Rectangle, c color.NRGBA) {
+	b.appendFillRectGrad(dr, c, c, gradSpec{})
+}
+
+func (b *builder) appendFillRectGrad(dr image.Rectangle, c1, c2 color.NRGBA, gs gradSpec) {
 	if dr.Empty() {
 		return
 	}
-	if grad {
-		c1, c2 = bandColors(full, dr.Min.Y, dr.Max.Y, c1, c2)
-	}
 	a := b.alpha
+	p0, p1, p2, p3 := gs.paramFor(dr)
 	q := Quad{
 		X: float32(dr.Min.X), Y: float32(dr.Min.Y),
 		W: float32(dr.Dx()), H: float32(dr.Dy()),
 		R: float32(c1.R) / 255, G: float32(c1.G) / 255, B: float32(c1.B) / 255, A: float32(c1.A) / 255 * a,
 		R2: float32(c2.R) / 255, G2: float32(c2.G) / 255, B2: float32(c2.B) / 255, A2: float32(c2.A) / 255 * a,
+		P0: p0, P1: p1, P2: p2, P3: p3,
 	}
 	if q.A == 0 && q.A2 == 0 {
 		return
 	}
-	b.appendQuad(q, texFill, 0)
-}
-
-func bandColors(full image.Rectangle, y0, y1 int, c1, c2 color.NRGBA) (color.NRGBA, color.NRGBA) {
-	fh := float32(full.Dy())
-	if fh <= 0 {
-		return c1, c2
+	kind := texFill
+	if gs.active && gs.isRadial {
+		kind = texFillRadial
 	}
-	t0 := float32(y0-full.Min.Y) / fh
-	t1 := float32(y1-full.Min.Y) / fh
-	return lerpNRGBA(c1, c2, t0), lerpNRGBA(c1, c2, t1)
-}
-
-func lerpNRGBA(c1, c2 color.NRGBA, t float32) color.NRGBA {
-	if t <= 0 {
-		return c1
-	}
-	if t >= 1 {
-		return c2
-	}
-	return color.NRGBA{
-		R: lerp8(c1.R, c2.R, t),
-		G: lerp8(c1.G, c2.G, t),
-		B: lerp8(c1.B, c2.B, t),
-		A: lerp8(c1.A, c2.A, t),
-	}
-}
-
-func lerp8(a, b uint8, t float32) uint8 {
-	return uint8(float32(a) + (float32(b)-float32(a))*t + 0.5)
+	b.appendQuad(q, kind, 0)
 }
 
 func (b *builder) deviceRadii(shape image.Rectangle, corners shirei.Vec4) [4]float32 {

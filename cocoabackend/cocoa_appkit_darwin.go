@@ -29,8 +29,9 @@ const (
 	nsBackingStoreBuffered               = 2
 	nsTerminateNow                       = 1
 
-	nsTrackingMouseMoved         = 0x02
 	nsTrackingMouseEnteredExited = 0x01
+	nsTrackingMouseMoved         = 0x02
+	nsTrackingCursorUpdate       = 0x04
 	nsTrackingActiveInKeyWindow  = 0x20
 	nsTrackingActiveAlways       = 0x80
 	nsTrackingInVisibleRect      = 0x200
@@ -83,6 +84,7 @@ var (
 	kIOSurfacePixelFormat     objc.ID
 	kCAGravityResize          objc.ID
 	nsPasteboardTypeString    objc.ID
+	nsPasteboardTypeFileURL   objc.ID
 	nsRunLoopCommonModes      objc.ID
 	nsCalibratedRGBColorSpace objc.ID
 
@@ -100,6 +102,9 @@ var (
 	appDelegateClass objc.Class
 
 	gDelegate objc.ID
+
+	cocoaCursorsOnce sync.Once
+	cocoaCursors     [shirei.CursorCount]objc.ID
 )
 
 func sel(name string) objc.SEL {
@@ -211,6 +216,7 @@ func ensureAppkit() error {
 		kIOSurfacePixelFormat = must(loadConst(ioLib, "kIOSurfacePixelFormat"))
 		kCAGravityResize = must(loadConst(qc, "kCAGravityResize"))
 		nsPasteboardTypeString = must(loadConst(appkit, "NSPasteboardTypeString"))
+		nsPasteboardTypeFileURL = must(loadConst(appkit, "NSPasteboardTypeFileURL"))
 		nsRunLoopCommonModes = must(loadConst(appkit, "NSRunLoopCommonModes"))
 		nsCalibratedRGBColorSpace = must(loadConst(appkit, "NSCalibratedRGBColorSpace"))
 		if appkitErr != nil {
@@ -281,14 +287,19 @@ func registerClasses() error {
 			{Cmd: sel("tick:"), Fn: viewTick},
 			{Cmd: sel("shireiWakeAndRender"), Fn: viewWakeAndRender},
 			{Cmd: sel("updateTrackingAreas"), Fn: viewUpdateTrackingAreas},
+			{Cmd: sel("cursorUpdate:"), Fn: viewCursorUpdate},
 			{Cmd: sel("mouseMoved:"), Fn: viewMouseMoved},
 			{Cmd: sel("mouseEntered:"), Fn: viewMouseEntered},
 			{Cmd: sel("mouseExited:"), Fn: viewMouseExited},
 			{Cmd: sel("mouseDragged:"), Fn: viewMouseDragged},
 			{Cmd: sel("mouseDown:"), Fn: viewMouseDown},
 			{Cmd: sel("mouseUp:"), Fn: viewMouseUp},
+			{Cmd: sel("rightMouseDragged:"), Fn: viewRightMouseDragged},
 			{Cmd: sel("rightMouseDown:"), Fn: viewRightMouseDown},
 			{Cmd: sel("rightMouseUp:"), Fn: viewRightMouseUp},
+			{Cmd: sel("otherMouseDragged:"), Fn: viewOtherMouseDragged},
+			{Cmd: sel("otherMouseDown:"), Fn: viewOtherMouseDown},
+			{Cmd: sel("otherMouseUp:"), Fn: viewOtherMouseUp},
 			{Cmd: sel("scrollWheel:"), Fn: viewScrollWheel},
 			{Cmd: sel("flagsChanged:"), Fn: viewFlagsChanged},
 			{Cmd: sel("keyDown:"), Fn: viewKeyDown},
@@ -306,6 +317,10 @@ func registerClasses() error {
 			{Cmd: sel("validAttributesForMarkedText"), Fn: viewValidAttributesForMarkedText},
 			{Cmd: sel("doCommandBySelector:"), Fn: viewDoCommandBySelector},
 			{Cmd: sel("resignFirstResponder"), Fn: viewResignFirstResponder},
+			{Cmd: sel("draggingEntered:"), Fn: viewDraggingEntered},
+			{Cmd: sel("draggingUpdated:"), Fn: viewDraggingEntered},
+			{Cmd: sel("draggingExited:"), Fn: viewDraggingExited},
+			{Cmd: sel("performDragOperation:"), Fn: viewPerformDragOperation},
 		})
 	if err != nil {
 		return err
@@ -439,11 +454,11 @@ func viewUpdateTrackingAreas(self objc.ID, cmd objc.SEL) {
 	}
 	areas.Send(sel("release"))
 	bounds := objc.Send[nsRect](self, sel("bounds"))
-	opts := uint(nsTrackingMouseMoved | nsTrackingActiveInKeyWindow | nsTrackingInVisibleRect)
+	opts := uint(nsTrackingMouseMoved | nsTrackingMouseEnteredExited | nsTrackingCursorUpdate | nsTrackingActiveInKeyWindow | nsTrackingInVisibleRect)
 	if w := windowsByObject[self]; w != nil && w.popupNonactivating {
 		// Nonactivating popups are never key; active-always tracking keeps
 		// hover state available without taking focus.
-		opts = uint(nsTrackingMouseMoved | nsTrackingMouseEnteredExited | nsTrackingActiveAlways | nsTrackingInVisibleRect)
+		opts = uint(nsTrackingMouseMoved | nsTrackingMouseEnteredExited | nsTrackingCursorUpdate | nsTrackingActiveAlways | nsTrackingInVisibleRect)
 	}
 	ta := objc.ID(objc.GetClass("NSTrackingArea")).Send(sel("alloc"))
 	ta = ta.Send(sel("initWithRect:options:owner:userInfo:"), bounds, opts, self, objc.ID(0))
@@ -464,9 +479,104 @@ func mouseFromEvent(self, event objc.ID, action, button int) {
 	noteInput()
 }
 
-func viewMouseMoved(self objc.ID, _ objc.SEL, e objc.ID) { mouseFromEvent(self, e, mouseMove, 0) }
+func initCocoaCursors() {
+	cocoaCursorsOnce.Do(func() {
+		cls := objc.ID(objc.GetClass("NSCursor"))
+		if cls == 0 {
+			return
+		}
+		resolve := func(name string) objc.ID {
+			s := sel(name)
+			if cls.Send(sel("respondsToSelector:"), s) == 0 {
+				return 0
+			}
+			return cls.Send(s)
+		}
+		arrow := resolve("arrowCursor")
+		retain := func(c objc.ID) objc.ID {
+			if c == 0 {
+				c = arrow
+			}
+			if c != 0 {
+				c.Send(sel("retain"))
+			}
+			return c
+		}
+		ew := resolve("columnResizeCursor")
+		if ew == 0 {
+			ew = resolve("resizeLeftRightCursor")
+		}
+		ns := resolve("rowResizeCursor")
+		if ns == 0 {
+			ns = resolve("resizeUpDownCursor")
+		}
+		var nesw, nwse objc.ID
+		frameSel := sel("frameResizeCursorFromPosition:inDirections:")
+		if cls.Send(sel("respondsToSelector:"), frameSel) != 0 {
+			// NSCursorFrameResizePosition: Top=1, Left=2, Bottom=4, Right=8.
+			// NSCursorFrameResizeDirections: All = Inward(1)|Outward(2) = 3.
+			nesw = cls.Send(frameSel, uint(9), uint(3)) // TopRight
+			nwse = cls.Send(frameSel, uint(3), uint(3)) // TopLeft
+		}
+
+		cocoaCursors[shirei.CursorDefault] = retain(arrow)
+		cocoaCursors[shirei.CursorPointer] = retain(resolve("pointingHandCursor"))
+		cocoaCursors[shirei.CursorText] = retain(resolve("IBeamCursor"))
+		cocoaCursors[shirei.CursorCrosshair] = retain(resolve("crosshairCursor"))
+		cocoaCursors[shirei.CursorMove] = retain(resolve("openHandCursor"))
+		cocoaCursors[shirei.CursorGrab] = retain(resolve("openHandCursor"))
+		cocoaCursors[shirei.CursorGrabbing] = retain(resolve("closedHandCursor"))
+		cocoaCursors[shirei.CursorNotAllowed] = retain(resolve("operationNotAllowedCursor"))
+		cocoaCursors[shirei.CursorEWResize] = retain(ew)
+		cocoaCursors[shirei.CursorNSResize] = retain(ns)
+		cocoaCursors[shirei.CursorNESWResize] = retain(nesw)
+		cocoaCursors[shirei.CursorNWSEResize] = retain(nwse)
+		cocoaCursors[shirei.CursorWait] = retain(arrow)
+		cocoaCursors[shirei.CursorProgress] = retain(arrow)
+	})
+}
+
+func applyCocoaCursor(shape shirei.CursorShape) {
+	initCocoaCursors()
+	if shape >= shirei.CursorCount {
+		shape = shirei.CursorDefault
+	}
+	if cur := cocoaCursors[shape]; cur != 0 {
+		cur.Send(sel("set"))
+	}
+}
+
+func viewCursorUpdate(self objc.ID, _ objc.SEL, _ objc.ID) {
+	leave := enterView(self)
+	if leave == nil {
+		return
+	}
+	defer leave()
+	currentWindow.mouseInside = true
+	applyCocoaCursor(currentWindow.lastCursor)
+}
+
+func viewMouseMoved(self objc.ID, _ objc.SEL, e objc.ID) {
+	leave := enterView(self)
+	if leave == nil {
+		return
+	}
+	defer leave()
+	currentWindow.mouseInside = true
+	p := viewPoint(self, e)
+	onMouse(p.X, p.Y, mouseMove, 0)
+	noteInput()
+}
 func viewMouseEntered(self objc.ID, _ objc.SEL, e objc.ID) {
-	mouseFromEvent(self, e, mouseMove, 0)
+	leave := enterView(self)
+	if leave == nil {
+		return
+	}
+	defer leave()
+	currentWindow.mouseInside = true
+	p := viewPoint(self, e)
+	onMousePointNoJump(p.X, p.Y)
+	noteInput()
 }
 func viewMouseExited(self objc.ID, _ objc.SEL, e objc.ID) {
 	leave := enterView(self)
@@ -474,12 +584,51 @@ func viewMouseExited(self objc.ID, _ objc.SEL, e objc.ID) {
 		return
 	}
 	defer leave()
-	onMouse(-100000, -100000, mouseMove, 0)
+	if currentWindow.mouseDownMask == 0 && currentWindow.lastCursor != shirei.CursorDefault {
+		applyCocoaCursor(shirei.CursorDefault)
+	}
+	onMouseLeave()
+	if currentWindow.mouseDownMask == 0 {
+		noteInput()
+	}
+}
+func viewMouseDragged(self objc.ID, _ objc.SEL, e objc.ID) {
+	mouseFromEvent(self, e, mouseDrag, int(shirei.MousePrimary))
+}
+func viewRightMouseDragged(self objc.ID, _ objc.SEL, e objc.ID) {
+	mouseFromEvent(self, e, mouseDrag, int(shirei.MouseSecondary))
+}
+func viewOtherMouseDragged(self objc.ID, _ objc.SEL, e objc.ID) {
+	if objc.Send[int](e, sel("buttonNumber")) != 2 {
+		return
+	}
+	mouseFromEvent(self, e, mouseDrag, int(shirei.MouseTertiary))
+}
+func handleMouseUp(self, e objc.ID, button int) {
+	leave := enterView(self)
+	if leave == nil {
+		return
+	}
+	defer leave()
+	p := viewPoint(self, e)
+	onMouseUpEvent(p.X, p.Y, button)
+	if !currentWindow.mouseInside && currentWindow.mouseDownMask == 0 && currentWindow.lastCursor != shirei.CursorDefault {
+		applyCocoaCursor(shirei.CursorDefault)
+	}
 	noteInput()
 }
-func viewMouseDragged(self objc.ID, _ objc.SEL, e objc.ID) { mouseFromEvent(self, e, mouseDrag, 0) }
-func viewMouseUp(self objc.ID, _ objc.SEL, e objc.ID)      { mouseFromEvent(self, e, mouseUp, 0) }
-func viewRightMouseUp(self objc.ID, _ objc.SEL, e objc.ID) { mouseFromEvent(self, e, mouseUp, 1) }
+func viewMouseUp(self objc.ID, _ objc.SEL, e objc.ID) {
+	handleMouseUp(self, e, int(shirei.MousePrimary))
+}
+func viewRightMouseUp(self objc.ID, _ objc.SEL, e objc.ID) {
+	handleMouseUp(self, e, int(shirei.MouseSecondary))
+}
+func viewOtherMouseUp(self objc.ID, _ objc.SEL, e objc.ID) {
+	if objc.Send[int](e, sel("buttonNumber")) != 2 {
+		return
+	}
+	handleMouseUp(self, e, int(shirei.MouseTertiary))
+}
 
 func ensureKeyWindow(self objc.ID) {
 	if w := windowsByObject[self]; w != nil && w.popupNonactivating {
@@ -494,27 +643,66 @@ func ensureKeyWindow(self objc.ID) {
 	}
 }
 
-func viewMouseDown(self objc.ID, _ objc.SEL, e objc.ID) {
+func handleMouseDown(self, e objc.ID, button int) {
 	leave := enterView(self)
 	if leave == nil {
 		return
 	}
 	defer leave()
 
+	currentWindow.mouseInside = true
+	currentWindow.mouseDownMask |= 1 << uint(button)
 	ensureKeyWindow(self)
 	commitMarkedForInterruption(self)
-	mouseFromEvent(self, e, mouseDown, 0)
+	mouseFromEvent(self, e, mouseDown, button)
+}
+
+func viewMouseDown(self objc.ID, _ objc.SEL, e objc.ID) {
+	handleMouseDown(self, e, int(shirei.MousePrimary))
 }
 
 func viewRightMouseDown(self objc.ID, _ objc.SEL, e objc.ID) {
-	leave := enterView(self)
-	if leave == nil {
+	handleMouseDown(self, e, int(shirei.MouseSecondary))
+}
+
+func viewOtherMouseDown(self objc.ID, _ objc.SEL, e objc.ID) {
+	if objc.Send[int](e, sel("buttonNumber")) != 2 {
 		return
 	}
-	defer leave()
+	handleMouseDown(self, e, int(shirei.MouseTertiary))
+}
 
-	commitMarkedForInterruption(self)
-	mouseFromEvent(self, e, mouseDown, 1)
+const (
+	nsEventPhaseNone       uint = 0
+	nsEventPhaseBegan      uint = 1 << 0
+	nsEventPhaseStationary uint = 1 << 1
+	nsEventPhaseChanged    uint = 1 << 2
+	nsEventPhaseEnded      uint = 1 << 3
+	nsEventPhaseCancelled  uint = 1 << 4
+	nsEventPhaseMayBegin   uint = 1 << 5
+)
+
+func mapNSEventScrollPhase(rawPhase, rawMomentum uint) shirei.ScrollPhase {
+	var p shirei.ScrollPhase
+	if rawPhase&nsEventPhaseMayBegin != 0 {
+		p |= shirei.ScrollPhaseMayBegin
+	}
+	if rawPhase&nsEventPhaseBegan != 0 {
+		p |= shirei.ScrollPhaseBegan
+	}
+	if rawPhase&(nsEventPhaseChanged|nsEventPhaseStationary) != 0 {
+		p |= shirei.ScrollPhaseChanged
+	}
+	if rawPhase&nsEventPhaseEnded != 0 {
+		p |= shirei.ScrollPhaseEnded
+	}
+	if rawPhase&nsEventPhaseCancelled != 0 {
+		p |= shirei.ScrollPhaseCancelled
+	}
+	if rawMomentum != 0 {
+		p |= shirei.ScrollPhaseMomentum
+	}
+	return p
 }
 
 func viewScrollWheel(self objc.ID, _ objc.SEL, e objc.ID) {
@@ -531,8 +719,15 @@ func viewScrollWheel(self objc.ID, _ objc.SEL, e objc.ID) {
 		dx *= 10
 		dy *= 10
 	}
-	onScroll(-dx, -dy)
+	rawPhase := objc.Send[uint](e, sel("phase"))
+	rawMomentum := objc.Send[uint](e, sel("momentumPhase"))
+	phase := mapNSEventScrollPhase(rawPhase, rawMomentum)
+	onScroll(-dx, -dy, phase)
 	noteInput()
+	if phase.Has(shirei.ScrollPhaseBegan|shirei.ScrollPhaseChanged) &&
+		!currentWindow.rendering && framesInProgress == 0 {
+		viewRenderFrame(self)
+	}
 }
 
 func viewFlagsChanged(self objc.ID, _ objc.SEL, e objc.ID) {
@@ -763,6 +958,83 @@ func viewResignFirstResponder(self objc.ID, cmd objc.SEL) bool {
 	return objc.SendSuper[bool](self, cmd)
 }
 
+func viewDragPoint(self, sender objc.ID) nsPoint {
+	loc := objc.Send[nsPoint](sender, sel("draggingLocation"))
+	return objc.Send[nsPoint](self, sel("convertPoint:fromView:"), loc, objc.ID(0))
+}
+
+func viewDraggingEntered(self objc.ID, _ objc.SEL, sender objc.ID) uint {
+	if sender == 0 || nsPasteboardTypeFileURL == 0 {
+		return 0
+	}
+	pb := sender.Send(sel("draggingPasteboard"))
+	if pb == 0 {
+		return 0
+	}
+	types := objc.ID(objc.GetClass("NSArray")).Send(sel("arrayWithObject:"), nsPasteboardTypeFileURL)
+	if pb.Send(sel("availableTypeFromArray:"), types) != 0 {
+		if leave := enterView(self); leave != nil {
+			defer leave()
+			p := viewDragPoint(self, sender)
+			onMousePointNoJump(p.X, p.Y)
+			noteInput()
+		}
+		return 1 // NSDragOperationCopy
+	}
+	return 0
+}
+
+func viewDraggingExited(self objc.ID, _ objc.SEL, _ objc.ID) {
+	leave := enterView(self)
+	if leave == nil {
+		return
+	}
+	defer leave()
+	onMouseLeave()
+	if currentWindow.mouseDownMask == 0 {
+		noteInput()
+	}
+}
+
+func viewPerformDragOperation(self objc.ID, _ objc.SEL, sender objc.ID) bool {
+	leave := enterView(self)
+	if leave == nil {
+		return false
+	}
+	defer leave()
+	if sender == 0 || nsPasteboardTypeFileURL == 0 {
+		return false
+	}
+	p := viewDragPoint(self, sender)
+	onMousePointNoJump(p.X, p.Y)
+	pb := sender.Send(sel("draggingPasteboard"))
+	if pb == 0 {
+		return false
+	}
+	urlClass := objc.ID(objc.GetClass("NSURL"))
+	classes := objc.ID(objc.GetClass("NSArray")).Send(sel("arrayWithObject:"), urlClass)
+	objs := pb.Send(sel("readObjectsForClasses:options:"), classes, objc.ID(0))
+	if objs == 0 {
+		return false
+	}
+	n := uint(objs.Send(sel("count")))
+	added := false
+	for i := uint(0); i < n; i++ {
+		u := objs.Send(sel("objectAtIndex:"), i)
+		if u == 0 || u.Send(sel("isFileURL")) == 0 {
+			continue
+		}
+		if p := nsPlainString(u.Send(sel("path"))); p != "" {
+			currentWindow.pendingDroppedFiles = append(currentWindow.pendingDroppedFiles, p)
+			added = true
+		}
+	}
+	if added {
+		noteInput()
+	}
+	return added
+}
+
 func appShouldTerminateAfterLastWindowClosed(objc.ID, objc.SEL, objc.ID) bool { return !winKeepAlive }
 
 func appShouldTerminate(objc.ID, objc.SEL, objc.ID) uint {
@@ -783,6 +1055,19 @@ func appWindowDidResignKey(_ objc.ID, _ objc.SEL, notification objc.ID) {
 		return
 	}
 	defer leave()
+	if !currentWindow.popupNonactivating {
+		currentWindow.mouseDownMask = 0
+	}
+	if !currentWindow.mouseInside && currentWindow.mouseDownMask == 0 {
+		onMouseLeave()
+	} else if currentWindow.gWindow != 0 && currentWindow.gView != 0 && currentWindow.mouseDownMask == 0 {
+		loc := objc.Send[nsPoint](currentWindow.gWindow, sel("mouseLocationOutsideOfEventStream"))
+		vp := objc.Send[nsPoint](currentWindow.gView, sel("convertPoint:fromView:"), loc, objc.ID(0))
+		bounds := objc.Send[nsRect](currentWindow.gView, sel("bounds"))
+		if vp.X < bounds.Origin.X || vp.Y < bounds.Origin.Y || vp.X >= bounds.Origin.X+bounds.Size.Width || vp.Y >= bounds.Origin.Y+bounds.Size.Height {
+			onMouseLeave()
+		}
+	}
 	if currentWindow.gView != 0 {
 		commitMarkedForInterruption(currentWindow.gView)
 	}
@@ -935,6 +1220,10 @@ func createNativeWindow(title string, width, height int, transparent, undecorate
 		return false
 	}
 	windowsByObject[w.gView] = w
+	if nsPasteboardTypeFileURL != 0 {
+		types := objc.ID(objc.GetClass("NSArray")).Send(sel("arrayWithObject:"), nsPasteboardTypeFileURL)
+		w.gView.Send(sel("registerForDraggedTypes:"), types)
+	}
 	w.gWindow.Send(sel("setContentView:"), w.gView)
 	w.gWindow.Send(sel("setDelegate:"), gDelegate)
 	w.gWindow.Send(sel("setAcceptsMouseMovedEvents:"), true)

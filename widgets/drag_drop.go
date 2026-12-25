@@ -87,6 +87,7 @@ func DragAndDrop(payload any) bool {
 			draggingState.Armed = false
 			// Include the threshold motion in the ghost position.
 			draggingState.ItemFloat = Vec2Add(draggingState.ItemFloat, GetFrameInput().Motion)
+			SetCursor(CursorGrabbing)
 		}
 		return false
 	}
@@ -100,6 +101,7 @@ func DragAndDrop(payload any) bool {
 			draggingState.Armed = false
 			return draggingState.DropTarget != nil
 		}
+		SetCursor(CursorGrabbing)
 	}
 
 	return false

@@ -57,6 +57,10 @@ var (
 	clipboardPaste string
 	pastePending   bool
 
+	frameCursor   shirei.CursorShape
+	hoverEdge     uint32
+	lastDOMCursor string
+
 	// keep rAF Func alive so GC does not free the callback
 	rafCB      js.Func
 	pagehideCB js.Func
@@ -441,57 +445,21 @@ func installTextField(doc js.Value) {
 
 func installInput(doc, canvas js.Value) {
 	// Pointer Events + setPointerCapture: move/up continue after the cursor
-	// leaves the canvas (same role as Win32 SetCapture). Only primary button
-	// is wired; secondary/middle are not delivered yet.
+	// leaves the canvas (same role as Win32 SetCapture). Primary, secondary,
+	// and tertiary buttons are delivered; contextmenu suppresses the browser
+	// native menu only when Shirei has a secondary target or active popup.
 	//
 	// CSD (top-level fixed shells): edge presses start resize; titlebar drag
 	// is started from wrapFrame during the frame (like Wayland startMove).
 	pointFromEvent := func(e js.Value) {
 		input.setPoint(e.Get("offsetX").Float(), e.Get("offsetY").Float())
 	}
-
-	canvas.Call("addEventListener", "pointermove", js.FuncOf(func(this js.Value, args []js.Value) any {
-		e := args[0]
-		cx, cy := e.Get("clientX").Float(), e.Get("clientY").Float()
-		if chromeAction != chromeIdle {
-			chromePointerMove(cx, cy)
-			return nil
-		}
-		pointFromEvent(e)
-		// Resize cursor when hovering edges (full surface coords = offset).
-		if csdActive() {
-			edge := resizeEdgeAt(
-				float32(e.Get("offsetX").Float()),
-				float32(e.Get("offsetY").Float()),
-				float32(winW), float32(winH),
-			)
-			if cur := cursorForEdge(edge); cur != "" {
-				canvas.Get("style").Set("cursor", cur)
-			} else {
-				canvas.Get("style").Set("cursor", "default")
-			}
-		}
-		return nil
-	}))
-	canvas.Call("addEventListener", "pointerdown", js.FuncOf(func(this js.Value, args []js.Value) any {
-		e := args[0]
-		cx, cy := e.Get("clientX").Float(), e.Get("clientY").Float()
-		pointFromEvent(e)
-		if e.Get("button").Int() == 0 {
-			// Capture so pointerup/move outside the canvas still hit us.
-			if id := e.Get("pointerId"); id.Truthy() {
-				canvas.Call("setPointerCapture", id)
-			}
-			// Edge resize consumes the press (Wayland tryStartResize).
-			if tryStartResize(cx, cy) {
-				e.Call("preventDefault")
-				return nil
-			}
-			input.primaryDown()
-		}
-		canvas.Call("focus")
-		return nil
-	}))
+	isTouchEvent := func(e js.Value) bool {
+		return e.Get("pointerType").String() == "touch"
+	}
+	touchKeyFromEvent := func(e js.Value) uint64 {
+		return uint64(uint32(e.Get("pointerId").Int())) + 1
+	}
 	releaseCapture := func(e js.Value) {
 		if id := e.Get("pointerId"); id.Truthy() {
 			if canvas.Call("hasPointerCapture", id).Bool() {
@@ -499,41 +467,210 @@ func installInput(doc, canvas js.Value) {
 			}
 		}
 	}
+
+	canvas.Call("addEventListener", "pointermove", js.FuncOf(func(this js.Value, args []js.Value) any {
+		e := args[0]
+		if isTouchEvent(e) {
+			input.touchMove(touchKeyFromEvent(e), e.Get("offsetX").Float(), e.Get("offsetY").Float())
+			return nil
+		}
+		if input.clickHeld || input.touchState != touchIdle || input.mouseFromTouch {
+			input.clearTouchSynth()
+		}
+		cx, cy := e.Get("clientX").Float(), e.Get("clientY").Float()
+		if chromeAction != chromeIdle {
+			chromePointerMove(cx, cy)
+			syncCanvasCursor(canvas)
+			return nil
+		}
+		pointFromEvent(e)
+		// Resize cursor when hovering edges (full surface coords = offset).
+		if csdActive() {
+			hoverEdge = resizeEdgeAt(
+				float32(e.Get("offsetX").Float()),
+				float32(e.Get("offsetY").Float()),
+				float32(winW), float32(winH),
+			)
+		} else {
+			hoverEdge = edgeNone
+		}
+		syncCanvasCursor(canvas)
+		return nil
+	}))
+	canvas.Call("addEventListener", "pointerdown", js.FuncOf(func(this js.Value, args []js.Value) any {
+		e := args[0]
+		if isTouchEvent(e) {
+			if id := e.Get("pointerId"); id.Truthy() {
+				canvas.Call("setPointerCapture", id)
+			}
+			input.touchBegin(touchKeyFromEvent(e), e.Get("offsetX").Float(), e.Get("offsetY").Float())
+			canvas.Call("focus")
+			return nil
+		}
+		if input.clickHeld || input.touchState != touchIdle || input.mouseFromTouch {
+			input.clearTouchSynth()
+		}
+		cx, cy := e.Get("clientX").Float(), e.Get("clientY").Float()
+		pointFromEvent(e)
+		if btn, ok := mapDOMButton(e.Get("button").Int()); ok {
+			// Capture so pointerup/move outside the canvas still hit us.
+			if id := e.Get("pointerId"); id.Truthy() {
+				canvas.Call("setPointerCapture", id)
+			}
+			// Edge resize consumes primary press (Wayland tryStartResize).
+			if btn == shirei.MousePrimary && tryStartResize(cx, cy) {
+				syncCanvasCursor(canvas)
+				e.Call("preventDefault")
+				return nil
+			}
+			input.buttonDown(btn)
+		}
+		canvas.Call("focus")
+		return nil
+	}))
 	canvas.Call("addEventListener", "pointerup", js.FuncOf(func(this js.Value, args []js.Value) any {
 		e := args[0]
+		if isTouchEvent(e) {
+			releaseCapture(e)
+			input.touchEnd(touchKeyFromEvent(e), e.Get("offsetX").Float(), e.Get("offsetY").Float())
+			return nil
+		}
 		if chromeAction != chromeIdle {
 			chromePointerUp()
 		} else {
 			pointFromEvent(e)
 		}
-		// Always release primary if held — titlebar move starts after
-		// primaryDown, and resize may leave held false.
-		if e.Get("button").Int() == 0 || input.held {
-			if input.held {
-				input.primaryUp()
+		if btn, ok := mapDOMButton(e.Get("button").Int()); ok {
+			if input.isHeld(btn) {
+				input.buttonUp(btn)
 			}
+		} else if input.isHeld(shirei.MousePrimary) {
+			input.buttonUp(shirei.MousePrimary)
 		}
-		releaseCapture(e)
+		if !input.anyHeld() {
+			releaseCapture(e)
+		}
+		syncCanvasCursor(canvas)
 		return nil
 	}))
 	canvas.Call("addEventListener", "pointercancel", js.FuncOf(func(this js.Value, args []js.Value) any {
 		e := args[0]
+		if isTouchEvent(e) {
+			releaseCapture(e)
+			input.touchCancel(touchKeyFromEvent(e), e.Get("offsetX").Float(), e.Get("offsetY").Float())
+			return nil
+		}
 		if chromeAction != chromeIdle {
 			chromePointerUp()
 		} else {
 			pointFromEvent(e)
 		}
-		if input.held {
-			input.primaryUp()
+		if input.anyHeld() {
+			btn := input.lastHeldButton
+			input.heldMask = 0
+			input.buttonUp(btn)
 		}
 		releaseCapture(e)
+		syncCanvasCursor(canvas)
+		return nil
+	}))
+	canvas.Call("addEventListener", "pointerleave", js.FuncOf(func(this js.Value, args []js.Value) any {
+		e := args[0]
+		if isTouchEvent(e) || input.anyHeld() || chromeAction != chromeIdle {
+			return nil
+		}
+		input.leave()
+		hoverEdge = edgeNone
+		syncCanvasCursor(canvas)
+		return nil
+	}))
+	hasDroppedFiles := func(dt js.Value) bool {
+		if !dt.Truthy() {
+			return false
+		}
+		types := dt.Get("types")
+		if !types.Truthy() {
+			return false
+		}
+		n := types.Get("length").Int()
+		for i := 0; i < n; i++ {
+			if types.Index(i).String() == "Files" {
+				return true
+			}
+		}
+		return false
+	}
+	onDragHover := js.FuncOf(func(this js.Value, args []js.Value) any {
+		e := args[0]
+		dt := e.Get("dataTransfer")
+		if !hasDroppedFiles(dt) {
+			return nil
+		}
+		e.Call("preventDefault")
+		dt.Set("dropEffect", "copy")
+		input.setPointNoJump(e.Get("offsetX").Float(), e.Get("offsetY").Float())
+		return nil
+	})
+	canvas.Call("addEventListener", "dragenter", onDragHover)
+	canvas.Call("addEventListener", "dragover", onDragHover)
+	canvas.Call("addEventListener", "dragleave", js.FuncOf(func(this js.Value, args []js.Value) any {
+		if !input.anyHeld() && chromeAction == chromeIdle {
+			input.leave()
+		}
+		return nil
+	}))
+	canvas.Call("addEventListener", "drop", js.FuncOf(func(this js.Value, args []js.Value) any {
+		e := args[0]
+		dt := e.Get("dataTransfer")
+		if !dt.Truthy() {
+			return nil
+		}
+		e.Call("preventDefault")
+		input.setPointNoJump(e.Get("offsetX").Float(), e.Get("offsetY").Float())
+		files := dt.Get("files")
+		if !files.Truthy() {
+			return nil
+		}
+		n := files.Get("length").Int()
+		if n <= 0 {
+			return nil
+		}
+		paths := make([]string, 0, n)
+		for i := 0; i < n; i++ {
+			f := files.Index(i)
+			if !f.Truthy() {
+				continue
+			}
+			var name string
+			if p := f.Get("path"); p.Type() == js.TypeString && p.String() != "" {
+				name = p.String()
+			} else if nm := f.Get("name"); nm.Type() == js.TypeString && nm.String() != "" {
+				name = nm.String()
+			}
+			if name != "" {
+				paths = append(paths, name)
+			}
+		}
+		if len(paths) > 0 {
+			input.dropFiles(paths)
+			shirei.RequestNextFrame()
+		}
+		return nil
+	}))
+	canvas.Call("addEventListener", "contextmenu", js.FuncOf(func(this js.Value, args []js.Value) any {
+		e := args[0]
+		pt := shirei.Vec2{float32(e.Get("offsetX").Float()), float32(e.Get("offsetY").Float())}
+		if shirei.HasSecondaryTargetAt(pt) {
+			e.Call("preventDefault")
+		}
 		return nil
 	}))
 
 	canvas.Call("addEventListener", "wheel", js.FuncOf(func(this js.Value, args []js.Value) any {
 		e := args[0]
 		e.Call("preventDefault")
-		input.wheel(e.Get("deltaX").Float(), e.Get("deltaY").Float(), e.Get("deltaMode").Int())
+		shiftOnly := e.Get("shiftKey").Bool() && !e.Get("ctrlKey").Bool() && !e.Get("altKey").Bool() && !e.Get("metaKey").Bool()
+		input.wheel(e.Get("deltaX").Float(), e.Get("deltaY").Float(), e.Get("deltaMode").Int(), shiftOnly)
 		return nil
 	}), map[string]any{"passive": false})
 
@@ -572,8 +709,9 @@ func installInput(doc, canvas js.Value) {
 	}))
 	js.Global().Call("addEventListener", "blur", js.FuncOf(func(this js.Value, args []js.Value) any {
 		shirei.GetHost().WindowFocused = false
-		// Drop latched keys so a blurred iframe does not keep "holding" them.
+		// Drop latched keys and touch contacts so a blurred tab does not stick.
 		input.clearKeyboard()
+		input.clearTouches(time.Now())
 		return nil
 	}))
 	js.Global().Call("addEventListener", "focus", js.FuncOf(func(this js.Value, args []js.Value) any {
@@ -785,6 +923,7 @@ func tick(canvas js.Value) {
 	t0 := time.Now()
 	out := shirei.RunFrameFn(frameFn)
 	_ = t0
+	input.afterFrame()
 
 	// Publish content/client size on Host (parity with macOS/Win32). wrapFrame
 	// restores the surface size for settle passes; readers between frames
@@ -802,6 +941,9 @@ func tick(canvas js.Value) {
 	if out.OpenURL != "" {
 		js.Global().Call("open", out.OpenURL, "_blank", "noopener,noreferrer")
 	}
+
+	frameCursor = out.Cursor
+	syncCanvasCursor(canvas)
 
 	// Frame economy: only re-rasterize/present when the surface list changed
 	// or the canvas was resized (or we have never painted).
@@ -834,6 +976,50 @@ func tick(canvas js.Value) {
 	imgData := js.Global().Get("ImageData").New(jsU8, bufW, bufH)
 	ctx2d.Call("putImageData", imgData, 0, 0)
 	havePainted = true
+}
+
+var cssCursorName = [shirei.CursorCount]string{
+	shirei.CursorDefault:    "default",
+	shirei.CursorPointer:    "pointer",
+	shirei.CursorText:       "text",
+	shirei.CursorCrosshair:  "crosshair",
+	shirei.CursorMove:       "move",
+	shirei.CursorGrab:       "grab",
+	shirei.CursorGrabbing:   "grabbing",
+	shirei.CursorNotAllowed: "not-allowed",
+	shirei.CursorEWResize:   "ew-resize",
+	shirei.CursorNSResize:   "ns-resize",
+	shirei.CursorNESWResize: "nesw-resize",
+	shirei.CursorNWSEResize: "nwse-resize",
+	shirei.CursorWait:       "wait",
+	shirei.CursorProgress:   "progress",
+}
+
+func syncCanvasCursor(canvas js.Value) {
+	if !canvas.Truthy() {
+		return
+	}
+	var desired string
+	switch {
+	case chromeAction == chromeResize:
+		desired = cursorForEdge(chromeEdge)
+	case csdActive() && !input.anyHeld() && hoverEdge != edgeNone:
+		desired = cursorForEdge(hoverEdge)
+	}
+	if desired == "" {
+		shape := frameCursor
+		if shape >= shirei.CursorCount {
+			shape = shirei.CursorDefault
+		}
+		desired = cssCursorName[shape]
+		if desired == "" {
+			desired = "default"
+		}
+	}
+	if desired != lastDOMCursor {
+		canvas.Get("style").Set("cursor", desired)
+		lastDOMCursor = desired
+	}
 }
 
 func ensureBuffers(w, h int) {

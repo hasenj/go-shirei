@@ -24,9 +24,11 @@ type UI struct {
 	publishedAccess  []AccessNode
 	accessByName     map[string][]int
 	accessPaintOrder int
-	surfaces         []Surface
-	glyphRuns        []GlyphRun
-	surfaceHash      uint64 // hash of last presented surfaces (present skip)
+	surfaces           []Surface
+	glyphRuns          []GlyphRun
+	offscreenGlyphData []*GlyphRunData
+	offscreenGlyphKeys []GlyphKey
+	surfaceHash        uint64 // hash of last presented surfaces (present skip)
 	SurfaceCount     int    // surfaces emitted last pass
 	ContainerCount   int    // live layout tree (last pass)
 	ContainerBuilt   int    // ContainerWithKey this pass, including nested Measure
@@ -47,8 +49,12 @@ type UI struct {
 	frameFocusTrap       *identNode // stays for the whole frame
 	buildingFocusTrap    *identNode // only while the trap is laying out content
 	trapMountedThisFrame bool       // a FocusTrap's FirstRender stole focus this pass
-	popups               []func()   // deferred end-of-frame builders
-	popupZ               f32        // drain index (1-based) while PopupsHost runs a callback; else 0
+	focusTrapStack       []focusTrapEntry
+	popups               []popupEntry // deferred end-of-frame builders
+	popupZ               f32          // drain index (1-based) while PopupsHost runs a callback; else 0
+	inFramePopupSource   bool         // true while framePopupSources (e.g. Toast) enqueue popups
+	inDismissablePopup   bool         // true while PopupsHost drains a dismissable popup callback
+	hasActivePopup       bool         // true when last frame emitted any non-ClickThrough dismissable popup
 
 	// Identity tree and interaction focus (per-UI world).
 	identRoot       *identNode
@@ -59,11 +65,15 @@ type UI struct {
 	frameInProgress bool
 
 	// Mouse/key focus graph (identity-node pointers).
-	active       *identNode // engaged with the mouse
-	focused      *identNode // receives key events
-	prevFocused  *identNode
-	nextFocused  *identNode // requested focus
-	focusVisible bool       // explicit visual indication for current/pending keyboard focus
+	active            [3]*identNode // engaged with the mouse, indexed by MouseButton
+	activeContainer   [3]*_Container
+	cursorOverride    CursorShape
+	hasCursorOverride bool
+	focused           *identNode // receives key events
+	prevFocused    *identNode
+	nextFocused    *identNode // requested focus
+	focusVisible   bool       // explicit visual indication for current/pending keyboard focus
+	pendingReveals []*identNode
 
 	// Widget command queue (per-UI).
 	pendingCommands map[_CommandKey]pendingCommand
@@ -88,13 +98,36 @@ type UI struct {
 	stabilizeRequested bool
 	lastClickTime      time.Time
 	lastClickPoint     Vec2
+	lastClickButton    MouseButton
 	clickStreak        int
+
+	// Zero-spin delayed wakeup timer (RequestNextFrameAfter).
+	pendingWakeDelay time.Duration
+	wakeTimer        *time.Timer
+	wakeGen          atomic.Uint64
+
+	// inMeasure is true on disposable Measure UIs so DrawCanvas skips
+	// rasterization during intrinsic size measurement.
+	inMeasure bool
+
+	// Reusable scratch buffer for immediate-mode VectorCanvas recording.
+	vectorScratch *VectorCanvas
+
+	// Per-slot touch velocity & travel tracking (zero-alloc fixed array).
+	touchSlots [MaxTouches]touchTrackSlot
+	touchClock func() float64
 
 	// Container pool (see swapContainerSlab / newContainer): two slabs
 	// alternate per frame pass, so a container handed out in pass N stays
 	// intact through pass N+1 and is recycled at the start of pass N+2.
 	containerSlabs [2]containerSlab
 	slabIndex      int
+}
+
+type focusTrapEntry struct {
+	trap         *identNode
+	restore      *identNode
+	focusVisible bool
 }
 
 // containerSlab is one half of the container pool: every container ever
@@ -129,7 +162,7 @@ func NewUI() *UI {
 	return &UI{
 		Host:            defaultHost(),
 		surfaces:        make([]Surface, 0, 1024*16),
-		popups:          make([]func(), 0, 128),
+		popups:          make([]popupEntry, 0, 128),
 		identRoot:       root,
 		pendingCommands: make(map[_CommandKey]pendingCommand),
 		frameStart:      time.Now(),
@@ -160,8 +193,9 @@ func swapContainerSlab() {
 	if s.used < s.dirty {
 		for _, c := range s.items[s.used:s.dirty] {
 			*c = _Container{
-				children:  c.children[:0],
-				wrapLines: c.wrapLines[:0],
+				children:      c.children[:0],
+				wrapLines:     c.wrapLines[:0],
+				gridColWidths: c.gridColWidths[:0],
 			}
 		}
 	}
@@ -178,7 +212,11 @@ func newContainer() *_Container {
 	if s.used < len(s.items) {
 		c := s.items[s.used]
 		s.used++
-		*c = _Container{children: c.children[:0], wrapLines: c.wrapLines[:0]}
+		*c = _Container{
+			children:      c.children[:0],
+			wrapLines:     c.wrapLines[:0],
+			gridColWidths: c.gridColWidths[:0],
+		}
 		return c
 	}
 	c := new(_Container)

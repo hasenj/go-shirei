@@ -1,9 +1,11 @@
 # Accessibility
 
 Shirei's macOS, Linux Wayland and 64-bit Windows backends expose a native
-accessibility tree for static text and basic controls. macOS uses Cocoa
-accessibility, Wayland uses AT-SPI over the accessibility D-Bus, and Windows
-uses UI Automation (UIA) and Microsoft Active Accessibility (MSAA). Screen readers use the same widget state and interaction helpers as
+accessibility tree for static text, form controls, and structured widgets
+(including tables, trees, comboboxes, links, spinboxes, and calendar grids).
+macOS uses Cocoa accessibility, Wayland uses AT-SPI over the accessibility
+D-Bus, and Windows uses UI Automation (UIA) and Microsoft Active Accessibility
+(MSAA). Screen readers use the same widget state and interaction helpers as
 keyboard and pointer input. Both GPU and software rendering support the bridges.
 
 For a complete custom control with labels, state, and screen-reader actions,
@@ -19,7 +21,7 @@ control:
 
 ```go
 NextAccessLabel("Refresh")
-Button(SymRefresh, "")
+Button(IcoRefreshCw, "")
 
 NextAccessLabel("Volume")
 Slider(&volume, SliderAttrs{Min: 0, Max: 100, Step: 10})
@@ -31,11 +33,15 @@ spoken label. `NextAccessLabel` overrides the visible label for the next
 `NextAccessDescription` supplies additional help.
 
 Custom controls call `AssignAccess` on their interactive container and use
-`NextAccessRole` and the other `NextAccess*` setters to describe it. The stock
-`ProcessButtonEvents` and `ProcessSlider` helpers handle accessibility actions.
-Custom interaction helpers use `ProcessAccessAction` to advertise and consume
-supported requests. Unknown role strings appear as groups on macOS and panels
-on AT-SPI.
+`NextAccessRole` and the other `NextAccess*` setters (including
+`NextAccessSelected` for selectable rows and tree items) to describe it. The
+stock `ProcessButtonEvents`, `ProcessToggleEvents`, `ProcessSegmentEvents`, and
+`ProcessSlider` helpers handle accessibility actions; stock widgets such as
+`Select`, `Link`, `Table`, `TreeView`, `SpinBox`, and `DatePicker` stamp their
+semantic roles (`combobox`, `link`, `table`, `row`, `tree`, `treeitem`,
+`spinbutton`, `grid`) and selection/range state automatically. Custom
+interaction helpers use `ProcessAccessAction` to advertise and consume supported
+requests. Unknown role strings appear as groups on macOS and panels on AT-SPI.
 
 ## Snapshot and input contract
 
@@ -60,18 +66,29 @@ traps exclude background nodes from platform accessibility.
 
 ## Scope and testing
 
-The macOS bridge supports press, focus, slider increment/decrement and numeric
-set-value. Text-input role/value metadata is available, but accessible text
-selection, text-range queries and full VoiceOver editing are not implemented.
+All three desktop bridges map standard roles including `button`, `checkbox`,
+`radio`, `switch`, `slider`, `progressbar`, `menuitem`, `text`/`statictext`,
+`link`, `combobox`, `spinbutton`, `table`, `row`, `tree`, `treeitem`, and
+`grid`, along with `Selected` state (`NextAccessSelected`) on rows and tree
+items.
+
+The macOS bridge supports press, focus, slider/spinbutton increment/decrement,
+numeric set-value, and row/treeitem selection state. Text-input role/value
+metadata is available, but accessible text selection, text-range queries and
+full VoiceOver editing are not implemented.
 The Wayland bridge supports press, focus within the active window, numeric
-set-value and increment/decrement actions. Text fields expose names and roles;
-AT-SPI Text/EditableText interfaces are not implemented. Menus/dialogs,
-announcements and virtual-list/table navigation need further screen-reader
-validation. X11 does not publish an OS accessibility tree.
+set-value and increment/decrement actions, and AT-SPI selectable/selected
+states on rows and tree items. Text fields expose names and roles; AT-SPI
+Text/EditableText interfaces are not implemented. Menus/dialogs, announcements,
+and complex table/tree navigation need further live screen-reader validation.
+X11, mobile (iOS/Android), and Web backends do not publish an OS accessibility
+tree.
 The Windows bridge supports names, roles, hierarchy, screen bounds, focus,
-Invoke, Toggle and RangeValue on amd64 and arm64. Text editing/selection, radio
-selection patterns and table navigation are not implemented. Native Windows
-screen-reader acceptance is pending; Wine compatibility checks are supplementary.
+Invoke, Toggle, RangeValue, and `SelectionItem` (`ISelectionItemProvider`, plus
+MSAA `STATE_SYSTEM_SELECTABLE`/`STATE_SYSTEM_SELECTED`) on amd64 and arm64.
+Text editing/selection and full table/grid patterns are not implemented. Native
+Windows screen-reader acceptance is pending; Wine compatibility checks are
+supplementary.
 
 Run the native form checks or open the same form for manual VoiceOver use:
 

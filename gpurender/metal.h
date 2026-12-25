@@ -5,18 +5,19 @@
 #include <stdint.h>
 
 // Dest rect in device pixels (y-down) + UV in the bound texture + straight
-// RGBA (color2 used for vertical gradients). 16 floats, 64 bytes.
+// RGBA (color2 used for gradients / dashed corner params) + param. 20 floats, 80 bytes.
 typedef struct GPUQuad {
 	float x, y, w, h;
 	float u, v, uw, vh;
 	float r, g, b, a;
 	float r2, g2, b2, a2;
+	float p0, p1, p2, p3;
 } GPUQuad;
 
 typedef struct GPUBatch {
 	int32_t first, count;
 	int32_t clipX, clipY, clipW, clipH;
-	int32_t texKind; // 0 fill, 1 glyph R8, 2 color-glyph RGBA, 3 image
+	int32_t texKind; // 0 fill, 1 glyph R8, 2 color-glyph RGBA, 3 image, 4 radial fill, 5 radial glyph, 6 dash corner
 	int32_t texKey;  // ImageId when texKind==3
 	int32_t clipN;   // rounded SDF clips (0 = scissor only)
 	int32_t clipGen;

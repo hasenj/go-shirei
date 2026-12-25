@@ -277,7 +277,7 @@ func FontWarmed(id FontId) bool {
 // parsedFontIdleFrames is how many unused FrameNumber steps a file-backed
 // face stays parsed after last use. 0 keeps a face only if it was touched
 // this frame. Tests may lower it.
-var parsedFontIdleFrames int64 = 12
+var parsedFontIdleFrames int64 = 600
 
 func frameNumber() int64 {
 	if ui == nil {
@@ -454,12 +454,134 @@ func UseFontBytes(data []byte) error {
 	return nil
 }
 
+// LookupFace returns the registered FontId for key.Family matching key.Aspect.
+// An exact (family, aspect) match is returned directly; when the family exists
+// but lacks the exact aspect, CSS Fonts Level 4 matching selects the nearest
+// registered face within that family (stretch, then style, then weight) rather
+// than abandoning the family for a fallback font.
 func LookupFace(key FaceLookupKey) FontId {
 	key.Family = strings.ToLower(key.Family)
+	key.Aspect = normalizeFontAspect(key.Aspect)
 	faceRegistryMu.RLock()
 	fid := res.faceMap[key]
+	if fid == 0 {
+		if candidates := res.familyFaces[key.Family]; len(candidates) > 0 {
+			fid = matchFaceInFamilyLocked(candidates, key.Aspect)
+		}
+	}
 	faceRegistryMu.RUnlock()
 	return fid
+}
+
+func normalizeFontAspect(a FontAspect) FontAspect {
+	if a.Style == 0 {
+		a.Style = StyleNormal
+	}
+	if a.Weight == 0 {
+		a.Weight = WeightNormal
+	}
+	if a.Stretch == 0 {
+		a.Stretch = StretchNormal
+	}
+	return a
+}
+
+// stretchRank implements CSS Fonts Level 4 §5.2 stretch preference:
+// exact match first; for desired <= normal, narrower closest then wider closest;
+// for desired > normal, wider closest then narrower closest.
+func stretchRank(got, want Stretch) (tier int, dist float32) {
+	if got == want {
+		return 0, 0
+	}
+	if want <= StretchNormal {
+		if got < want {
+			return 1, float32(want - got)
+		}
+		return 2, float32(got - want)
+	}
+	if got > want {
+		return 1, float32(got - want)
+	}
+	return 2, float32(want - got)
+}
+
+func styleRank(got, want Style) int {
+	if got == want {
+		return 0
+	}
+	return 1
+}
+
+// weightRank implements CSS Fonts Level 4 §5.2 weight preference:
+//   - [400, 500]: ascending up to 500, then descending < want, then ascending > 500
+//   - < 400: descending <= want, then ascending > want
+//   - > 500: ascending >= want, then descending < want
+func weightRank(got, want Weight) (tier int, dist float32) {
+	if got == want {
+		return 0, 0
+	}
+	switch {
+	case want >= WeightNormal && want <= WeightMedium:
+		if got > want && got <= WeightMedium {
+			return 1, float32(got - want)
+		}
+		if got < want {
+			return 2, float32(want - got)
+		}
+		return 3, float32(got - WeightMedium)
+	case want < WeightNormal:
+		if got < want {
+			return 1, float32(want - got)
+		}
+		return 2, float32(got - want)
+	default: // want > WeightMedium
+		if got > want {
+			return 1, float32(got - want)
+		}
+		return 2, float32(want - got)
+	}
+}
+
+// aspectBetter reports whether candidate a beats candidate b for desired aspect
+// want under CSS Fonts Level 4 priority (stretch, then style, then weight).
+func aspectBetter(a, b, want FontAspect) bool {
+	a = normalizeFontAspect(a)
+	b = normalizeFontAspect(b)
+
+	ast, asd := stretchRank(a.Stretch, want.Stretch)
+	bst, bsd := stretchRank(b.Stretch, want.Stretch)
+	if ast != bst {
+		return ast < bst
+	}
+	if asd != bsd {
+		return asd < bsd
+	}
+
+	ar, br := styleRank(a.Style, want.Style), styleRank(b.Style, want.Style)
+	if ar != br {
+		return ar < br
+	}
+
+	awt, awd := weightRank(a.Weight, want.Weight)
+	bwt, bwd := weightRank(b.Weight, want.Weight)
+	if awt != bwt {
+		return awt < bwt
+	}
+	return awd < bwd
+}
+
+func matchFaceInFamilyLocked(candidates []FontId, want FontAspect) FontId {
+	want = normalizeFontAspect(want)
+	best := candidates[0]
+	bestAspect := res.faces[best].Aspect
+	for _, fid := range candidates[1:] {
+		candAspect := res.faces[fid].Aspect
+		if aspectBetter(candAspect, bestAspect, want) {
+			best = fid
+			bestAspect = candAspect
+		}
+	}
+	return best
 }
 
 func LookupGlyph(fontId FontId, ch rune) GlyphId {
@@ -755,7 +877,11 @@ func _nextFaceLocked() *FontFace {
 
 func _mapFaceLocked(key FaceLookupKey, fid FontId) {
 	key.Family = strings.ToLower(key.Family)
+	_, existed := res.faceMap[key]
 	res.faceMap[key] = fid
+	if !existed {
+		res.familyFaces[key.Family] = append(res.familyFaces[key.Family], fid)
+	}
 }
 
 // describedFace is one face header loaded off-lock before a batch publish.

@@ -191,7 +191,7 @@ func headerBarView(pal palette) {
 				FixSize(32, 32), Corners(8), Center,
 				Background(208, 72, 48, 1), Grad(-18, 6, -8, 0),
 			), func() {
-				Icon(TypCamera, FontSize(18), TextColor(0, 0, 100, 1))
+				Icon(IcoCamera, FontSize(18), TextColor(0, 0, 100, 1))
 			})
 			Container(Attrs(Gap(1)), func() {
 				Label("Photo Trim", FontSize(15), FontWeight(WeightBold))
@@ -206,7 +206,7 @@ func headerBarView(pal palette) {
 			Row, Grow(1), CrossMid, Gap(8), Pad2(6, 11),
 			Corners(8), BackgroundVec(pal.cardBg), BorderWidth(1), BorderColorVec(pal.cardBorder), Clip,
 		), func() {
-			Icon(TypFolderOpen, FontSize(15), TextColorVec(pal.mutedText))
+			Icon(IcoFolderOpen, FontSize(15), TextColorVec(pal.mutedText))
 			folderLabel := state.FolderPath
 			if state.DemoMode {
 				folderLabel = "~/Pictures/Spring-Trip-2026"
@@ -226,22 +226,22 @@ func headerBarView(pal palette) {
 		})
 
 		NextAccessName("choose-folder")
-		if CtrlButton(TypFolderOpen, "Choose Folder…", true) {
+		if CtrlButton(IcoFolderOpen, "Choose Folder…", true) {
 			openFolderModal()
 		}
 
 		if !state.DemoMode && state.FolderPath != "" {
 			NextAccessName("reload-folder")
-			if CtrlButton(TypRefresh, "Reload", true) {
+			if CtrlButton(IcoRefreshCw, "Reload", true) {
 				loadRealFolder(state.FolderPath)
 			}
 		}
 
 		themeLabel := "Dark"
-		themeIcon := TypAdjustContrast
+		themeIcon := IcoContrast
 		if state.DarkMode {
 			themeLabel = "Light"
-			themeIcon = TypWeatherSunny
+			themeIcon = IcoSun
 		}
 		NextAccessName("toggle-theme")
 		if CtrlButton(themeIcon, themeLabel, true) {
@@ -333,14 +333,14 @@ func summaryStripView(pal palette, stats SummaryStats) {
 			Container(Attrs(Row, CrossMid, Gap(8)), func() {
 				switch {
 				case stats.SelectedGPSCount == 0:
-					Icon(TypLockClosed, FontSize(14), TextColorVec(pal.goodText))
+					Icon(IcoLock, FontSize(14), TextColorVec(pal.goodText))
 					Label("No GPS tags in selection", FontSize(13), FontWeight(WeightMedium), TextColorVec(pal.mutedText))
 				case state.Settings.StripGPS || state.Settings.StripAllEXIF:
-					Icon(TypLockClosed, FontSize(14), TextColorVec(pal.goodText))
+					Icon(IcoLock, FontSize(14), TextColorVec(pal.goodText))
 					Label(fmt.Sprintf("%d tagged", stats.SelectedGPSCount), FontSize(14), FontWeight(WeightBold))
 					pillBadge("Will strip GPS", pal.goodBg, pal.goodText, pal.goodBdr)
 				default:
-					Icon(TypWarning, FontSize(14), TextColorVec(pal.warnText))
+					Icon(IcoTriangleAlert, FontSize(14), TextColorVec(pal.warnText))
 					Label(fmt.Sprintf("%d with GPS", stats.SelectedGPSCount), FontSize(14), FontWeight(WeightBold))
 					pillBadge("Location exposed", pal.gpsBg, pal.gpsText, pal.gpsBdr)
 				}
@@ -449,23 +449,23 @@ func photoListPaneView(pal palette, visible []*PhotoItem, stats SummaryStats) {
 
 			if state.ScanErr != "" {
 				Container(Attrs(Viewport, Center, Gap(8), Pad(24)), func() {
-					Icon(TypWarning, FontSize(26), TextColorVec(pal.warnText))
+					Icon(IcoTriangleAlert, FontSize(26), TextColorVec(pal.warnText))
 					Label("Could not read folder", FontSize(14), FontWeight(WeightBold))
 					Label(state.ScanErr, FontSize(11.5), TextColorVec(pal.mutedText))
 				})
 			} else if len(visible) == 0 {
 				Container(Attrs(Viewport, Center, Gap(8), Pad(24)), func() {
-					Icon(TypImageOutline, FontSize(28), TextColorVec(pal.subtleText))
+					Icon(IcoImage, FontSize(28), TextColorVec(pal.subtleText))
 					if len(state.Photos) == 0 {
 						Label("No photos found in this folder", FontSize(14), FontWeight(WeightBold))
 						Label("Choose a folder with JPEG, PNG, or WebP images, or try Sample Photos.", FontSize(11.5), TextColorVec(pal.mutedText))
 						Spacer(4)
 						Container(Attrs(Row, Gap(8)), func() {
 							NextButtonType(ButtonPrimary)
-							if Button(TypFolderOpen, "Choose Folder…") {
+							if Button(IcoFolderOpen, "Choose Folder…") {
 								openFolderModal()
 							}
-							if Button(TypImage, "Load Sample Photos") {
+							if Button(IcoImage, "Load Sample Photos") {
 								loadDemoPhotos()
 							}
 						})
@@ -555,7 +555,7 @@ func photoRowView(pal palette, p *PhotoItem, width f32) {
 					id := UseImage(p.ThumbKey, p.Thumb)
 					ImageViewAt(id, Vec2{56, 38})
 				} else {
-					Icon(TypImageOutline, FontSize(16), TextColorVec(pal.subtleText))
+					Icon(IcoImage, FontSize(16), TextColorVec(pal.subtleText))
 				}
 			})
 
@@ -609,7 +609,7 @@ func photoRowView(pal palette, p *PhotoItem, width f32) {
 							Row, CrossMid, Gap(4), Pad2(3, 7), Corners(99),
 							BackgroundVec(pal.warnBg), BorderWidth(1), BorderColorVec(pal.warnBdr),
 						), func() {
-							Icon(TypLocation, FontSize(11), TextColorVec(pal.warnText))
+							Icon(IcoMapPin, FontSize(11), TextColorVec(pal.warnText))
 							Label("GPS · Strip", FontSize(9.5), FontWeight(WeightBold), TextColorVec(pal.warnText))
 						})
 					} else {
@@ -617,7 +617,7 @@ func photoRowView(pal palette, p *PhotoItem, width f32) {
 							Row, CrossMid, Gap(4), Pad2(3, 7), Corners(99),
 							BackgroundVec(pal.gpsBg), BorderWidth(1), BorderColorVec(pal.gpsBdr),
 						), func() {
-							Icon(TypLocation, FontSize(11), TextColorVec(pal.gpsText))
+							Icon(IcoMapPin, FontSize(11), TextColorVec(pal.gpsText))
 							Label("Has GPS", FontSize(9.5), FontWeight(WeightBold), TextColorVec(pal.gpsText))
 						})
 					}
@@ -663,7 +663,7 @@ func previewInspectorCard(pal palette) {
 				id := UseImage(p.ThumbKey, p.Thumb)
 				ImageView(id, Vec2{prevW, prevH})
 			} else {
-				Icon(TypImageOutline, FontSize(28), TextColorVec(pal.subtleText))
+				Icon(IcoImage, FontSize(28), TextColorVec(pal.subtleText))
 			}
 		})
 
@@ -700,7 +700,7 @@ func previewInspectorCard(pal palette) {
 				Row, Expand, CrossMid, Gap(6), Pad2(6, 9), Corners(7),
 				BackgroundVec(bg), BorderWidth(1), BorderColorVec(bdr),
 			), func() {
-				Icon(TypLocation, FontSize(13), TextColorVec(fg))
+				Icon(IcoMapPin, FontSize(13), TextColorVec(fg))
 				Container(Attrs(Grow(1), Clip), func() {
 					Label(FormatGPS(p.Meta.GPSLat, p.Meta.GPSLon), FontSize(10.5), FontWeight(WeightMedium), TextColorVec(fg))
 				})
@@ -711,7 +711,7 @@ func previewInspectorCard(pal palette) {
 				Row, Expand, CrossMid, Gap(6), Pad2(6, 9), Corners(7),
 				BackgroundVec(pal.cleanBg),
 			), func() {
-				Icon(TypLockClosed, FontSize(12), TextColorVec(pal.cleanText))
+				Icon(IcoLock, FontSize(12), TextColorVec(pal.cleanText))
 				Label("No GPS coordinates in file", FontSize(10.5), TextColorVec(pal.cleanText))
 			})
 		}
@@ -832,7 +832,7 @@ func exportControlsCard(pal palette, stats SummaryStats) {
 			} else if stats.SelectedCount == 0 {
 				ctaLabel = "Select Photos to Export"
 			}
-			if fullWidthPrimaryButton("export-photos", TypExport, ctaLabel, disabled) {
+			if fullWidthPrimaryButton("export-photos", IcoShare, ctaLabel, disabled) {
 				startBackgroundExport()
 			}
 		}
@@ -876,10 +876,10 @@ func fullWidthPrimaryButton(accessName string, icon IconGlyph, label string, dis
 func footerBarView(pal palette, stats SummaryStats) {
 	Container(Attrs(Row, Expand, CrossMid, Gap(10)), func() {
 		if state.LastExportErr != "" {
-			Icon(TypWarning, FontSize(12), TextColorVec(pal.gpsText))
+			Icon(IcoTriangleAlert, FontSize(12), TextColorVec(pal.gpsText))
 			Label("Export issue: "+state.LastExportErr, FontSize(10.5), TextColorVec(pal.gpsText))
 		} else if state.LastExportSummary != "" {
-			Icon(TypTick, FontSize(12), TextColorVec(pal.goodText))
+			Icon(IcoCheck, FontSize(12), TextColorVec(pal.goodText))
 			Label(state.LastExportSummary, FontSize(10.5), FontWeight(WeightMedium), TextColorVec(pal.goodText))
 		} else {
 			outDest := state.OutputDirectory()
@@ -908,7 +908,7 @@ func folderPickerModalView(pal palette) {
 		Container(Attrs(Row, Expand, CrossMid), func() {
 			Label("Choose Photo Folder", FontSize(14), FontWeight(WeightBold))
 			Filler(1)
-			if CtrlButton(TypImage, "Use Sample Photos", true) {
+			if CtrlButton(IcoImage, "Use Sample Photos", true) {
 				loadDemoPhotos()
 				closeModal()
 			}

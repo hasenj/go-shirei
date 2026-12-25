@@ -71,13 +71,13 @@ func ProcessButtonEvents(disabled bool) ButtonState {
 		// Still report Hovered/Local so skins can dim or show a forbid
 		// cue; never capture the pointer or report a click. Drop out of
 		// the tab ring even if the caller passed Attrs(Focusable).
-		ModAttrs(func(a *AttrSet) { a.Focusable = false })
+		ModAttrs(func(a *AttrSet) { a.Focusable = false }, DefaultCursor(CursorDefault))
 		st.HasFocus = HasFocus()
 		st.FocusVisible = HasVisibleFocus()
 		return st
 	}
 
-	ModAttrs(Focusable)
+	ModAttrs(Focusable, DefaultCursor(CursorPointer))
 	FocusOnClick()
 	st.HasFocus = HasFocus()
 	st.FocusVisible = HasVisibleFocus()
@@ -123,19 +123,25 @@ func ProcessButtonEvents(disabled bool) ButtonState {
 
 	if tp.id != 0 {
 		if ti, ok := TouchById(tp.id); ok {
-			st.Local = Vec2Sub(ti.Pos, origin)
-			st.Active = true
-			over := false
-			for _, id := range TouchingIds(nil) {
-				if id == tp.id {
-					over = true
-					break
+			if !IsTouchTapCandidate(tp.id) {
+				tp.id = 0
+				tp.over = false
+			} else {
+				st.Local = Vec2Sub(ti.Pos, origin)
+				st.Active = true
+				over := false
+				for _, id := range TouchingIds(nil) {
+					if id == tp.id {
+						over = true
+						break
+					}
 				}
+				tp.over = over
 			}
-			tp.over = over
 		} else {
 			// Contact ended this frame.
-			if tp.over {
+			et, ok := EndedTouchById(tp.id)
+			if tp.over && (!ok || (!et.Cancelled && !et.Claimed && et.MaxTravel < TouchTapSlop)) {
 				st.Clicked = true
 				RequestNextFrame()
 			}
@@ -145,7 +151,7 @@ func ProcessButtonEvents(disabled bool) ButtonState {
 	}
 	if tp.id == 0 && IsTouched() {
 		ids := TouchingIds(nil)
-		if len(ids) > 0 {
+		if len(ids) > 0 && IsTouchTapCandidate(ids[0]) {
 			if ti, ok := TouchById(ids[0]); ok {
 				tp.id = ids[0]
 				tp.over = true
@@ -199,12 +205,13 @@ type ButtonLook struct {
 	PadScale f32
 }
 
-// DefaultButtonLook returns the regular elevated button chrome.
+// DefaultButtonLook returns the regular button chrome using CurrentWidgetLook's push depth and density.
 func DefaultButtonLook() ButtonLook {
+	w := activeWidgetLook()
 	return ButtonLook{
 		TextSize: ButtonDefaultSize,
-		PushDown: 0.5,
-		PadScale: 1,
+		PushDown: w.ButtonPushDown,
+		PadScale: w.PadScale,
 	}
 }
 
@@ -224,17 +231,21 @@ const (
 	ButtonDefault ButtonType = iota
 	ButtonPrimary
 	ButtonDestructive
+	ButtonSubtle
+	ButtonGhost
 )
 
 // ButtonAttrs configures content and theming through NextButtonAttrs or ButtonExt. Look (push,
 // elevation, pad scale) is a separate ButtonLook argument — not a flag here.
 type ButtonAttrs struct {
-	Disabled  bool       // draw greyed-out and ignore clicks
-	Type      ButtonType // zero value: ordinary button
-	Accent    Vec4       // zero value: use the theme color for Type
-	TextSize  f32        // label and icon size; zero uses the look's TextSize
-	TextStyle Style      // label font style (e.g. italic)
-	Icon      IconGlyph  // optional leading icon (Sym*, Typ*, or custom); zero = none
+	Disabled     bool       // draw greyed-out and ignore clicks
+	Type         ButtonType // zero value: ordinary button
+	Accent       Vec4       // zero value: use the theme color for Type
+	TextSize     f32        // label and icon size; zero uses the look's TextSize
+	TextStyle    Style      // label font style (e.g. italic)
+	TextWeight   Weight     // label font weight; zero uses CurrentWidgetLook.ButtonWeight
+	Icon         IconGlyph  // optional leading icon (Ico* or custom); zero = none
+	TrailingIcon IconGlyph  // optional trailing icon (e.g. MenuIcon chevron); zero = none
 }
 
 var nextButtonAttrs ButtonAttrs
@@ -268,6 +279,12 @@ func NextButtonTextSize(size float32) { nextButtonAttrs.TextSize = size }
 
 // NextButtonTextStyle sets the next button's label font style.
 func NextButtonTextStyle(style Style) { nextButtonAttrs.TextStyle = style }
+
+// NextButtonTextWeight sets the next button's label font weight.
+func NextButtonTextWeight(weight Weight) { nextButtonAttrs.TextWeight = weight }
+
+// NextButtonTrailingIcon sets an optional trailing icon (such as MenuIcon) on the next button.
+func NextButtonTrailingIcon(icon IconGlyph) { nextButtonAttrs.TrailingIcon = icon }
 
 func takeButtonAttrs() ButtonAttrs {
 	attrs := nextButtonAttrs
@@ -321,6 +338,9 @@ func ButtonExt(label string, attrs ButtonAttrs, look ButtonLook) bool {
 }
 
 func buttonExt(label string, attrs ButtonAttrs, look ButtonLook) bool {
+	if attrs.Type == ButtonGhost || attrs.Type == ButtonSubtle {
+		look.PushDown = 0
+	}
 	return ButtonStyled(label, attrs, look, resolveButtonStyle(attrs), CurrentColorScheme.FocusRing)
 }
 
@@ -331,11 +351,43 @@ func resolveButtonStyle(attrs ButtonAttrs) ButtonStyle {
 		style = CurrentColorScheme.Buttons.Primary
 	case ButtonDestructive:
 		style = CurrentColorScheme.Buttons.Destructive
+	case ButtonSubtle:
+		style = CurrentColorScheme.Buttons.Subtle
+	case ButtonGhost:
+		style = CurrentColorScheme.Buttons.Ghost
 	}
 	if attrs.Accent != (Vec4{}) {
 		style = ButtonStyleWithAccent(style, attrs.Accent)
 	}
 	return style
+}
+
+// applyPressedInsetShadow adds a subtle top inset shadow on pressed flat
+// bordered/solid buttons (when pushDown == 0). Borderless ghost buttons
+// (transparent normal face and no border) are skipped.
+func applyPressedInsetShadow(face *AttrSet, style ButtonStyle, paint ButtonPaint, pushDown f32, active, disabled bool) {
+	if !active || disabled || pushDown > 0 {
+		return
+	}
+	if paint.Border[3] <= 0 && style.Normal.Background[3] <= 0 {
+		return
+	}
+	faceL := paint.Background[2]
+	if paint.Background[3] < 0.5 {
+		faceL = 100 - paint.Text[2]
+	}
+	t := (85 - faceL) / 70
+	if t < 0 {
+		t = 0
+	} else if t > 1 {
+		t = 1
+	}
+	face.Shadow = Shadow{
+		Offset: Vec2{0, 1.5},
+		Blur:   3,
+		Alpha:  0.16 + t*0.20,
+		Inset:  true,
+	}
 }
 
 // ButtonStyled renders standard button geometry and interaction using only the
@@ -345,6 +397,7 @@ func resolveButtonStyle(attrs ButtonAttrs) ButtonStyle {
 // Use DefaultCtrlButtonLook for a compact button.
 func ButtonStyled(label string, attrs ButtonAttrs, look ButtonLook, style ButtonStyle, focusRing Vec4) bool {
 	nextButtonAttrs = ButtonAttrs{}
+	wlook := activeWidgetLook()
 	if attrs.TextSize == 0 {
 		attrs.TextSize = look.TextSize
 		if attrs.TextSize == 0 {
@@ -359,13 +412,22 @@ func ButtonStyled(label string, attrs ButtonAttrs, look ButtonLook, style Button
 	}
 	pushDown := look.PushDown
 
-	var padh = attrs.TextSize * 0.8 * padScale
-	// vertical padding totals one line height, minus the push lip the press
-	// mechanic always adds (top padding when active, elevation lip when
-	// idle — see below): this is what makes a default button's height
-	// match a default TextInput's (attrs.FontSize + attrs.FontSize).
-	var padv = (attrs.TextSize - pushDown) / 2 * padScale
-	var br = attrs.TextSize * 0.3
+	// Vertical padding totals one line height, minus the push lip the press
+	// mechanic adds (top padding when active, elevation lip when idle):
+	// this keeps a default button's height matched to a default TextInput's.
+	var padv = max(0, (attrs.TextSize-pushDown)/2*padScale)
+	var padh = attrs.TextSize * 0.9 * padScale
+	iconOnly := label == "" && (attrs.Icon.Rune != 0 || attrs.TrailingIcon.Rune != 0)
+	var gap = max(4, attrs.TextSize*0.42*padScale)
+	var br = attrs.TextSize * wlook.ButtonCornerScale
+	outerR := br
+	if pushDown > 0 {
+		outerR = br + min(1, pushDown)
+	}
+	weight := attrs.TextWeight
+	if weight == 0 {
+		weight = wlook.ButtonWeight
+	}
 
 	var action bool
 	Container(Attrs(), func() {
@@ -398,18 +460,36 @@ func ButtonStyled(label string, attrs ButtonAttrs, look ButtonLook, style Button
 			shadowPadding[PAD_BOTTOM] = pushDown
 		}
 
-		Container(Attrs(BackgroundVec(paint.Elevation), PadVec(shadowPadding), Corners(br+1)), func() {
-			var face = Attrs(Row, CrossMid, Corners(br), Pad2(padv, padh), Gap(padh/2), BackgroundVec(paint.Background), GradVec(paint.Gradient),
-				BorderColorVec(paint.Border), BorderWidth(borderWidth))
+		Container(Attrs(BackgroundVec(paint.Elevation), PadVec(shadowPadding), Corners(outerR)), func() {
+			var face AttrSet
+			if iconOnly {
+				faceH := attrs.TextSize + 2*padv
+				side := faceH + pushDown
+				face = Attrs(Row, CrossMid, Center, FixSize(side, faceH), Corners(br),
+					BackgroundVec(paint.Background), GradVec(paint.Gradient),
+					BorderColorVec(paint.Border), BorderWidth(borderWidth))
+			} else {
+				face = Attrs(Row, CrossMid, Center, Corners(br), Pad2(padv, padh), Gap(gap),
+					BackgroundVec(paint.Background), GradVec(paint.Gradient),
+					BorderColorVec(paint.Border), BorderWidth(borderWidth))
+			}
+			applyPressedInsetShadow(&face, style, paint, pushDown, st.Active, st.Disabled)
 			Container(face, func() {
+				iconSz := attrs.TextSize
+				if iconOnly {
+					iconSz = attrs.TextSize * 1.08
+				}
 				if attrs.Icon.Rune != 0 {
-					Icon(attrs.Icon, FontSize(attrs.TextSize), TextColorVec(paint.Text))
+					Icon(attrs.Icon, FontSize(iconSz), TextColorVec(paint.Text))
 				}
 				if label != "" {
-					Label(label, FontSize(attrs.TextSize), FontStyle(attrs.TextStyle), TextColorVec(paint.Text))
+					Label(label, FontSize(attrs.TextSize), FontWeight(weight), FontStyle(attrs.TextStyle), TextColorVec(paint.Text))
+				}
+				if attrs.TrailingIcon.Rune != 0 {
+					Icon(attrs.TrailingIcon, FontSize(iconSz), TextColorVec(paint.Text))
 				}
 				if st.FocusVisible && !st.Disabled {
-					widgetFocusBorder(GetResolvedSize(), br, focusRing)
+					widgetFocusBorderOnFill(GetResolvedSize(), br, focusRing, paint.Background)
 				}
 			})
 		})
@@ -417,16 +497,182 @@ func ButtonStyled(label string, attrs ButtonAttrs, look ButtonLook, style Button
 	return action
 }
 
-// Link renders text that opens url in the system browser when clicked. Extra
-// text attributes style the label. Queues via OpenURL → RequestOpenURL; the
-// backend opens after the frame (desktop / Safari / Android ACTION_VIEW).
+// LinkUnderline controls when a standalone Link displays an underline.
+type LinkUnderline uint8
+
+const (
+	LinkUnderlineHover  LinkUnderline = iota // underline on hover, press, or visible focus (default)
+	LinkUnderlineAlways                      // always underlined
+	LinkUnderlineNever                       // never underlined
+)
+
+// LinkAttrs configures LinkExt / LinkStyled.
+type LinkAttrs struct {
+	Disabled  bool
+	Underline LinkUnderline
+	TextSize  f32
+	Weight    Weight
+	Style     Style
+	Accent    Vec4 // zero = style.Normal
+	Manual    bool // true = return clicked without calling OpenURL
+}
+
+// LinkStyle supplies literal HSLA colors for LinkStyled. Zero values are
+// transparent; LinkStyled never reads CurrentColorScheme.
+type LinkStyle struct {
+	Normal    Vec4
+	Hovered   Vec4
+	Pressed   Vec4
+	Disabled  Vec4
+	FocusRing Vec4
+}
+
+func blendHSLA(a, b Vec4, t f32) Vec4 {
+	if b == (Vec4{}) {
+		return a
+	}
+	if a == (Vec4{}) {
+		return b
+	}
+	// Shortest-arc hue interpolation when both colors have saturation.
+	h := a[0]
+	if a[1] > 0 && b[1] > 0 {
+		dh := b[0] - a[0]
+		if dh > 180 {
+			dh -= 360
+		} else if dh < -180 {
+			dh += 360
+		}
+		h = a[0] + dh*t
+		if h < 0 {
+			h += 360
+		} else if h >= 360 {
+			h -= 360
+		}
+	}
+	out := Vec4{
+		h,
+		a[1] + (b[1]-a[1])*t,
+		a[2] + (b[2]-a[2])*t,
+		a[3] + (b[3]-a[3])*t,
+	}
+	ClampColorVec(&out)
+	return out
+}
+
+// shiftLinkStateColors derives clearly distinct Hover and Pressed link text
+// colors from base lightness without branching on light/dark schemes.
+func shiftLinkStateColors(base Vec4) (hovered, pressed Vec4) {
+	if base[3] <= 0 {
+		return base, base
+	}
+	if base[2] > 88 {
+		return shiftLightness(base, -10), shiftLightness(base, -22)
+	}
+	if base[2] >= 50 {
+		return shiftLightness(base, +11), shiftLightness(base, -13)
+	}
+	return shiftLightness(base, +12), shiftLightness(base, -11)
+}
+
+// LinkStyleForScheme derives standalone and inline link colors from s without
+// hard-coding light/dark branches.
+func LinkStyleForScheme(s ColorScheme) LinkStyle {
+	normal := s.Tones.Accent.Text
+	hovered, pressed := shiftLinkStateColors(normal)
+	disabled := s.Buttons.Ghost.Disabled.Text
+	if disabled == (Vec4{}) {
+		disabled = s.SubtleText
+	}
+	return LinkStyle{
+		Normal:    normal,
+		Hovered:   hovered,
+		Pressed:   pressed,
+		Disabled:  disabled,
+		FocusRing: s.FocusRing,
+	}
+}
+
+// Link renders an accessible, keyboard-activatable inline hyperlink styled from
+// CurrentColorScheme that opens url in the system browser when activated. Extra
+// text attributes override the default link styling.
 func Link(label string, url string, fns ...TextStyleFn) {
+	LinkExt(label, url, LinkAttrs{}, fns...)
+}
+
+// LinkExt renders a themed hyperlink with full configuration and returns true
+// on the frame it is activated (mouse click, touch tap, Enter/Space, or access press).
+func LinkExt(label string, url string, attrs LinkAttrs, fns ...TextStyleFn) bool {
+	return LinkStyled(label, url, attrs, LinkStyleForScheme(CurrentColorScheme), fns...)
+}
+
+// LinkStyled renders a hyperlink with explicit literal HSLA colors (never reads
+// CurrentColorScheme).
+func LinkStyled(label string, url string, attrs LinkAttrs, style LinkStyle, fns ...TextStyleFn) bool {
+	var st ButtonState
 	Container(Attrs(Row), func() {
-		if IsClicked() {
+		st = ProcessButtonEvents(attrs.Disabled)
+		NextAccessRole("link")
+		NextAccessLabelDefault(label)
+		if url != "" {
+			NextAccessValue(url)
+		}
+		NextAccessDisabled(attrs.Disabled)
+		AssignAccessDefault()
+
+		normal := style.Normal
+		hovered := style.Hovered
+		pressed := style.Pressed
+		if attrs.Accent != (Vec4{}) {
+			normal = attrs.Accent
+			hovered, pressed = shiftLinkStateColors(attrs.Accent)
+		}
+
+		color := normal
+		switch {
+		case st.Disabled:
+			color = style.Disabled
+		case st.Active:
+			color = pressed
+		case st.Hovered:
+			color = hovered
+		}
+
+		var underline bool
+		switch attrs.Underline {
+		case LinkUnderlineAlways:
+			underline = true
+		case LinkUnderlineNever:
+			underline = false
+		default:
+			underline = !st.Disabled && (st.Hovered || st.Active || st.FocusVisible)
+		}
+
+		mods := make([]TextStyleFn, 0, 5+len(fns))
+		mods = append(mods, TextColorVec(color), TextUnderline(underline))
+		if attrs.TextSize > 0 {
+			mods = append(mods, FontSize(attrs.TextSize))
+		}
+		if attrs.Weight != 0 {
+			mods = append(mods, FontWeight(attrs.Weight))
+		}
+		if attrs.Style != 0 {
+			mods = append(mods, FontStyle(attrs.Style))
+		}
+		mods = append(mods, fns...)
+
+		Label(label, mods...)
+		if st.FocusVisible && !st.Disabled {
+			widgetFocusOutline(GetResolvedSize(), 2, style.FocusRing)
+		}
+	})
+	if st.Clicked {
+		if !attrs.Manual && url != "" {
 			OpenURL(url)
 		}
-		Label(label, fns...)
-	})
+		return true
+	}
+	return false
 }
 
 // Filler adds a flexible empty element with grow factor g, pushing the

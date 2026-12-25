@@ -289,3 +289,88 @@ func TestShapeCacheSharesUnwrappedAcrossWidths(t *testing.T) {
 		t.Fatalf("quantized widths: hits=%d shapeHits=%d (want 1/1)", ShapeStats.Hits, ShapeStats.ShapeHits)
 	}
 }
+
+func TestShapeTextMaxClusterBoundaryWrap(t *testing.T) {
+	base := requireTextShaping(t)
+	base.FontSize = 14
+	ui.Host.WindowScale = 1
+
+	cases := []struct {
+		name string
+		text string
+		dir  Direction
+	}{
+		{"long_identifier", "abcdefghijklmnopqrstuvwxyz0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ", LTR},
+		{"combining_clusters", "a\u0301e\u0301i\u0301o\u0301u\u0301a\u0301e\u0301i\u0301o\u0301u\u0301a\u0301e\u0301i\u0301o\u0301u\u0301", LTR},
+		{"unbroken_cjk", "日本語の文字列がスペースなしで長く続きます日本語の文字列がスペースなしで長く続きます", LTR},
+		{"unbroken_rtl", "الاستقلاليةوالمسؤوليةوالإبداعيةوالموضوعيةالاستقلاليةوالمسؤولية", RTL},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			unwrapped := ShapeText(tc.text, base)
+			if len(unwrapped.Lines) == 0 || unwrapped.Lines[0].Width <= 0 {
+				t.Skip("no glyph metrics for sample")
+			}
+			if unwrapped.BaseDir != tc.dir {
+				t.Fatalf("BaseDir = %v, want %v", unwrapped.BaseDir, tc.dir)
+			}
+			budget := unwrapped.Lines[0].Width * 0.30
+			wrapped := ShapeTextMax(tc.text, base, budget)
+			if len(wrapped.Lines) < 3 {
+				t.Fatalf("%s: expected >= 3 wrapped lines at budget %.2f (full %.2f), got %d",
+					tc.name, budget, unwrapped.Lines[0].Width, len(wrapped.Lines))
+			}
+			prevFirst := -1
+			totalGlyphs := 0
+			for li, line := range wrapped.Lines {
+				if line.Width > budget+0.5 {
+					t.Fatalf("%s line %d: width %.2f exceeds budget %.2f", tc.name, li, line.Width, budget)
+				}
+				if line.firstCluster <= prevFirst {
+					t.Fatalf("%s line %d: firstCluster=%d not strictly ascending after %d", tc.name, li, line.firstCluster, prevFirst)
+				}
+				// Verify every wrap boundary lands on a Unicode grapheme boundary.
+				if li > 0 {
+					pos := 0
+					for pos < line.firstCluster {
+						pos = NextGraphemeEnd(wrapped.Runes, pos)
+					}
+					if pos != line.firstCluster {
+						t.Fatalf("%s line %d: firstCluster=%d split a grapheme cluster (next=%d)", tc.name, li, line.firstCluster, pos)
+					}
+				}
+				prevFirst = line.firstCluster
+				for _, seg := range line.Segments {
+					totalGlyphs += len(seg.Glyphs)
+				}
+			}
+			origGlyphs := 0
+			for _, seg := range unwrapped.Lines[0].Segments {
+				origGlyphs += len(seg.Glyphs)
+			}
+			if totalGlyphs != origGlyphs {
+				t.Fatalf("%s: total glyphs %d != unwrapped %d", tc.name, totalGlyphs, origGlyphs)
+			}
+		})
+	}
+
+	// Harmonizes with Batch 3A MaxLines(2) + TextOverflowEllipsis on a single
+	// long unbroken identifier: line 0 wraps cleanly, line 1 gets ellipsized.
+	longID := "very_long_unbroken_identifier_name_that_exceeds_two_wrapped_lines_completely"
+	fullW := ShapeText(longID, base).Lines[0].Width
+	colW := fullW * 0.28
+	ell2 := ShapeTextMax(longID, TextStyleWith(base, MaxLines(2), TextEllipsis()), colW)
+	if !ell2.Truncated || len(ell2.Lines) != 2 {
+		t.Fatalf("MaxLines(2)+Ellipsis on long token: Truncated=%v lines=%d, want true/2", ell2.Truncated, len(ell2.Lines))
+	}
+	if lineHasSyntheticEllipsis(&ell2.Lines[0]) {
+		t.Fatal("line 0 must wrap, not ellipsize")
+	}
+	if !lineHasSyntheticEllipsis(&ell2.Lines[1]) {
+		t.Fatal("line 1 must carry synthetic ellipsis")
+	}
+	if ell2.Lines[0].Width > colW+0.5 || ell2.Lines[1].Width > colW+0.5 {
+		t.Fatalf("MaxLines(2)+Ellipsis widths = [%.2f, %.2f], budget %.2f", ell2.Lines[0].Width, ell2.Lines[1].Width, colW)
+	}
+}

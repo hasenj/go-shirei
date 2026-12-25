@@ -138,7 +138,7 @@ func ProfileForm(profile *Profile) {
 		TextInput(&profile.Email)
 
 		Container(Attrs(Row, CrossMid, Gap(10)), func() {
-			if Button(SymITick, "Save") {
+			if Button(IcoCheck, "Save") {
 				profile.Saved = true
 			}
 			if profile.Saved {

@@ -32,7 +32,7 @@ func feedScreen() {
 		Filler(1)
 		NextAccessName("refresh_feed")
 		NextAccessLabel("Refresh stories")
-		if readerHeaderButton(SymRefresh, "", loading || more, colors) {
+		if readerHeaderButton(IcoRefreshCw, "", loading || more, colors) {
 			go loadFeed(true, false)
 		}
 	})
@@ -179,7 +179,7 @@ func storyRow(it *Item, rank int, width f32) {
 						})
 						if it.IsCommentable() {
 							Container(Attrs(Row, CrossMid, Gap(4), Pad2(4, 6), Corners(10), BackgroundVec(colors.tint)), func() {
-								Icon(SymChat, FontSize(11), TextColorVec(colors.muted))
+								Icon(IcoMessageSquare, FontSize(11), TextColorVec(colors.muted))
 								Label(fmt.Sprint(it.Descendants), FontSize(11), TextColorVec(colors.text))
 							})
 						}

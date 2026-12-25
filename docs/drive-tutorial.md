@@ -193,18 +193,19 @@ inside is just drawing.
 That is the whole pattern for anything that is not a default widget:
 open the box, assign, put the contents inside.
 
-## 6. Role, value, and checked
+## 6. Role, value, checked, and selected
 
-Name is enough to click a button. Three more fields describe what the
+Name is enough to click a button. Four more fields describe what the
 control *is* this frame. They write into the same "set aside" slot that
 `NextAccessName` uses. `AssignAccess` copies all of them at once.
 
 | Call | Field | Meaning |
 |------|--------|---------|
 | `NextAccessName("save")` | `Name` | Query name. Lowercase. No spaces. Not the visible label, not identity. |
-| `NextAccessRole("button")` | `Role` | Kind: `button`, `text`, `checkbox`, `radio`, … |
-| `NextAccessValue("42")` | `Value` | Snapshot this frame (field text, PID, …). |
+| `NextAccessRole("button")` | `Role` | Kind: `button`, `text`, `checkbox`, `radio`, `combobox`, `link`, `table`, `row`, `tree`, `treeitem`, `spinbutton`, … |
+| `NextAccessValue("42")` | `Value` | Snapshot this frame (field text, PID, selected label, …). |
 | `NextAccessChecked(on)` | `Checked` | Snapshot this frame (toggle, radio, pin). |
+| `NextAccessSelected(on)` | `Selected` | Snapshot this frame (table row, tree item, list selection). |
 
 If you write the same field twice before assign, the last write wins.
 
@@ -238,12 +239,13 @@ record carries both `role: button` and the pin state.
 
 ## 7. Default widgets already assign
 
-These call `AssignAccess` and set `Role` (and `Value` / `Checked` where
-it applies):
+These call `AssignAccess` and set `Role` (and `Value` / `Checked` / `Selected`
+where it applies):
 
-`Button`, `CtrlButton`, `CheckBox`, `OptionButton`, `ToggleSwitch`,
-`TextInput`, `Slider`, `ProgressBar`, `MenuButton` / `MenuItem`,
-`SegmentedControl` / `SegmentedCell`, `FileSelector`, `DirectoryBrowse`,
+`Button`, `CtrlButton`, `Link`, `CheckBox`, `OptionButton`, `ToggleSwitch`,
+`Select`, `TextInput`, `Slider`, `SpinBox`, `ProgressBar`, `MenuButton` /
+`MenuItem`, `SegmentedControl` / `SegmentedCell`, `Table` (root + rows),
+`TreeView` (root + items), `DatePicker`, `FileSelector`, `DirectoryBrowse`,
 and `Toast`.
 
 You still set the **name** on the line above.
@@ -364,6 +366,7 @@ focused: true
 | `role` | Kind, if stamped |
 | `value` | Snapshot, if stamped |
 | `checked` | Present only when true |
+| `selected` | Present only when true (`NextAccessSelected`) |
 | `focused` / `hovered` | True on the leaf and every ancestor on the chain |
 | `z` | Stacking, if non-zero |
 | `scroll` | Scrollport offset and max, if this node scrolls |

@@ -62,11 +62,14 @@ func Run(fn shirei.FrameFn) {
 
 	setup := xproto.Setup(X)
 	screen = setup.DefaultScreen(X)
+	xproto.ChangeWindowAttributes(X, screen.Root, xproto.CwEventMask,
+		[]uint32{uint32(xproto.EventMaskPropertyChange)})
 	currentWindow.depth = screen.RootDepth
 	maxReq = int(setup.MaximumRequestLength) * 4
 	argbVisual = detectARGBVisual()
 
 	loadKeymap()
+	initClipboard()
 	currentWindow.windowScale = detectScale()
 	shirei.GetHost().WindowScale = currentWindow.windowScale
 	perfLog("[x11] Xft.dpi scale: %.2f", currentWindow.windowScale)
@@ -74,14 +77,15 @@ func Run(fn shirei.FrameFn) {
 		panic(err)
 	}
 	windowsByID[currentWindow.win] = mainWindow
-	initClipboard()
 	imeInit()
 	defer imeClose()
 	useShm = initShm()
 	perfLog("[x11] MIT-SHM extension: %v", useShm)
 	defer releaseShm()
+	defer releaseCursors()
 	eventLoop()
 	// os.Exit skips the defers above; close in the same LIFO order.
+	releaseCursors()
 	releaseShm()
 	imeClose()
 	X.Close()
@@ -142,6 +146,7 @@ func createWindow() error {
 		uint32(xproto.EventMaskExposure |
 			xproto.EventMaskKeyPress | xproto.EventMaskKeyRelease |
 			xproto.EventMaskButtonPress | xproto.EventMaskButtonRelease |
+			xproto.EventMaskEnterWindow | xproto.EventMaskLeaveWindow |
 			xproto.EventMaskPointerMotion |
 			xproto.EventMaskStructureNotify |
 			xproto.EventMaskFocusChange),
@@ -198,6 +203,12 @@ func createWindow() error {
 		data := make([]byte, 20)
 		xgb.Put32(data, 2)
 		xproto.ChangeProperty(X, xproto.PropModeReplace, currentWindow.win, internAtom("_MOTIF_WM_HINTS"), internAtom("_MOTIF_WM_HINTS"), 32, 5, data)
+	}
+	if atomXdndAware != 0 {
+		ver := make([]byte, 4)
+		xgb.Put32(ver, 5)
+		xproto.ChangeProperty(X, xproto.PropModeReplace, currentWindow.win,
+			atomXdndAware, xproto.AtomAtom, 32, 1, ver)
 	}
 	success = true
 	if currentWindow != mainWindow {
@@ -290,9 +301,10 @@ func frame() {
 	shirei.GetHost().WindowScale = scale
 	shirei.GetHost().WindowSize = shirei.Vec2{float32(currentWindow.curW) / scale, float32(currentWindow.curH) / scale}
 
-	// Deliver paste + IME commits before frameFn consumes input.
+	// Deliver paste + IME commits + OS file drops before frameFn consumes input.
 	injectPendingPaste()
 	flushPendingText()
+	flushPendingDroppedFiles()
 
 	out := shirei.RunFrameFnLocked(currentWindow.frameFn)
 
@@ -309,6 +321,7 @@ func frame() {
 	if out.OpenURL != "" {
 		openURL(out.OpenURL)
 	}
+	applyWindowCursor(currentWindow, out.Cursor)
 
 	ensureBuf()
 	currentWindow.softRenderer.RenderInto(currentWindow.presentBuf, currentWindow.curW*4, currentWindow.curW, currentWindow.curH, scale, out.Surfaces, out.GlyphRuns)

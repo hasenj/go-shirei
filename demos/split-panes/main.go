@@ -58,7 +58,7 @@ func ViewFn(s *ViewState) {
 			}
 		})
 		Label(fmt.Sprintf("Counter Value: %d", s.Counter))
-		if Button(SymList, "Toggle Labels Editor") {
+		if Button(IcoList, "Toggle Labels Editor") {
 			s.ShowEditor = !s.ShowEditor
 		}
 		if s.ShowEditor {
@@ -138,11 +138,11 @@ func ViewTile(t *Tiler) {
 				var splitRow bool
 				// split buttons
 				Container(Attrs(Expand, Row, Pad(4), Gap(6), Background(0, 0, 0, 0.4)), func() {
-					if CtrlButton(SymLandscape, "Split V", true) {
+					if CtrlButton(IcoRectangleHorizontal, "Split V", true) {
 						split = true
 						splitRow = false
 					}
-					if CtrlButton(SymPortrait, "Split H", true) {
+					if CtrlButton(IcoRectangleVertical, "Split H", true) {
 						split = true
 						splitRow = true
 					}

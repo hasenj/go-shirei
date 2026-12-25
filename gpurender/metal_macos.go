@@ -16,12 +16,13 @@ import (
 
 const metalShaderSrc = `#include <metal_stdlib>
 using namespace metal;
-struct Quad { float4 dst; float4 uv; float4 color; float4 color2; };
+struct Quad { float4 dst; float4 uv; float4 color; float4 color2; float4 param; };
 struct Uni { float2 viewport; };
 struct VOut {
     float4 position [[position]];
     float4 color;
     float4 color2;
+    float4 param;
     float2 uv;
     float2 corner;
 };
@@ -39,6 +40,7 @@ vertex VOut vs_main(uint vid [[vertex_id]], uint iid [[instance_id]],
     o.position = float4(ndc, 0.0, 1.0);
     o.color = q.color;
     o.color2 = q.color2;
+    o.param = q.param;
     o.uv = q.uv.xy + c * q.uv.zw;
     o.corner = c;
     return o;
@@ -70,13 +72,56 @@ fragment float4 fs_main(VOut in [[stage_in]],
                         constant ClipUni &clip [[buffer(3)]]) {
     float4 outc;
     if (mode == 0) {
-        float4 c = mix(in.color, in.color2, in.corner.y);
+        float t = saturate(in.param.x + in.corner.x * in.param.y + in.corner.y * in.param.z);
+        float4 c = mix(in.color, in.color2, t);
         outc = float4(c.rgb * c.a, c.a);
     } else if (mode == 1) {
         float cov = tex.sample(samp, in.uv).r;
-        float4 c = mix(in.color, in.color2, in.corner.y);
+        float t = saturate(in.param.x + in.corner.x * in.param.y + in.corner.y * in.param.z);
+        float4 c = mix(in.color, in.color2, t);
         float a = c.a * cov;
         outc = float4(c.rgb * a, a);
+    } else if (mode == 6) {
+        float t = saturate(length(in.param.xy + in.corner * in.param.zw));
+        float4 c = mix(in.color, in.color2, t);
+        outc = float4(c.rgb * c.a, c.a);
+    } else if (mode == 7) {
+        float cov = tex.sample(samp, in.uv).r;
+        float t = saturate(length(in.param.xy + in.corner * in.param.zw));
+        float4 c = mix(in.color, in.color2, t);
+        float a = c.a * cov;
+        outc = float4(c.rgb * a, a);
+    } else if (mode == 8) {
+        float2 p = in.uv;
+        float rad = in.color2.x;
+        float sH = in.color2.y;
+        float sV = in.color2.z;
+        float startPhase = in.color2.w;
+        float dashLen = in.param.x;
+        float gapLen = in.param.y;
+        float signedRMid = in.param.z;
+        float covOut = saturate(0.5 - (length(p) - rad));
+        float rx = max(0.0, rad - sH);
+        float ry = max(0.0, rad - sV);
+        float covIn = 1.0;
+        if (rx > 0.0 && ry > 0.0) {
+            float2 ab = float2(rx, ry);
+            float k0 = length(p / ab);
+            float k1 = length(p / (ab * ab));
+            float dIn = (k0 < 1e-5) ? -min(rx, ry) : (k0 * (k0 - 1.0)) / max(k1, 1e-5);
+            covIn = saturate(0.5 + dIn);
+        }
+        float ringCov = saturate(covOut + covIn - 1.0);
+        float theta = (signedRMid >= 0.0) ? atan2(p.y, p.x) : atan2(p.x, p.y);
+        float arcDist = startPhase + theta * abs(signedRMid);
+        float period = max(dashLen + gapLen, 1e-5);
+        float halfDash = 0.5 * dashLen;
+        float halfPer = 0.5 * period;
+        float xMod = arcDist - halfDash + halfPer;
+        float u = xMod - period * floor(xMod / period) - halfPer;
+        float covDash = saturate(0.5 - (abs(u) - halfDash));
+        float a = in.color.a * ringCov * covDash;
+        outc = float4(in.color.rgb * a, a);
     } else {
         float4 t = tex.sample(samp, in.uv);
         outc = t * in.color.a;
@@ -542,6 +587,13 @@ func metalEncode(cmd, tex, inst objc.ID, w, h int, quads []Quad, batches []Batch
 				t = im
 			}
 			scratchMode = 2
+		case texFillRadial:
+			scratchMode = 6
+		case texGlyphRadial:
+			t = mtlGlyph
+			scratchMode = 7
+		case texDashCorner:
+			scratchMode = 8
 		}
 		objc2(enc, sel_setFragTex, uintptr(t), 0)
 		objc2(enc, sel_setFragSamp, uintptr(mtlSampler), 0)

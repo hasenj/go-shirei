@@ -104,7 +104,7 @@ func frameFn() {
 			}
 			Modal(400, dismiss, func() {
 				Label("Modal card", FontSize(14), FontWeight(WeightBold))
-				if Button(SymMenu, "Open panel") {
+				if Button(IcoMenu, "Open panel") {
 					showPanel = !showPanel
 				}
 				anchor := GetLastId()

@@ -166,7 +166,7 @@ func TopPanel() {
 	toolbarMuted[3] *= 0.75
 	Container(Attrs(Expand, Pad2(8, 12), Gap(7), UseSurface(SurfaceToolbar)), func() {
 		Container(Attrs(Row, CrossMid, Gap(8), Expand), func() {
-			Icon(TypFolder, FontSize(16))
+			Icon(IcoFolder, FontSize(16))
 			Label("Folder", TextColorVec(toolbarMuted))
 			compactInput("folder", &appData.pathInput, "Directory to search")
 			NextAccessName("browse_folder")
@@ -182,7 +182,7 @@ func TopPanel() {
 			}
 		})
 		Container(Attrs(Row, CrossMid, Gap(12), Expand), func() {
-			Icon(SymSearch, FontSize(16))
+			Icon(IcoSearch, FontSize(16))
 			compactInput("query", &appData.query, "Search for text…")
 			searchId = GetLastId()
 			if !appData.startupFocused || appData.focusSearch {
@@ -196,7 +196,7 @@ func TopPanel() {
 			NextAccessName("regex")
 			CheckBox(&appData.regex, "Regex")
 			NextAccessName("search")
-			if ButtonExt("Search", ButtonAttrs{Icon: SymSearch, Type: ButtonPrimary, Disabled: appData.query == "" || appData.pathInput == ""}, look) {
+			if ButtonExt("Search", ButtonAttrs{Icon: IcoSearch, Type: ButtonPrimary, Disabled: appData.query == "" || appData.pathInput == ""}, look) {
 				runNewSearch(currentParams())
 			}
 		})
@@ -321,11 +321,11 @@ func StatusLine(s *Search) {
 		var elapsed time.Duration
 		if s.running {
 			elapsed = time.Since(s.started)
-			Icon(SymClock, muted)
+			Icon(IcoClock, muted)
 			RequestNextFrame()
 		} else {
 			elapsed = s.done.Sub(s.started)
-			Icon(SymPass, TextColorVec(CurrentColorScheme.FocusRing))
+			Icon(IcoCircleCheck, TextColorVec(CurrentColorScheme.FocusRing))
 		}
 		Label(fmt.Sprintf("%d matches in %d files", s.matchCount.Load(), s.filesMatched.Load()))
 		Label(fmt.Sprintf("  ·  %d files scanned · %.2fs", s.filesScanned.Load(), elapsed.Seconds()), muted)
@@ -370,7 +370,7 @@ func ResultsList(s *Search) {
 				AssignAccess()
 				switch {
 				case s == nil:
-					Icon(SymSearch, FontSize(26), TextColorVec(CurrentColorScheme.List.Muted))
+					Icon(IcoSearch, FontSize(26), TextColorVec(CurrentColorScheme.List.Muted))
 					Label("Search this folder", FontSize(15), FontWeight(WeightSemibold))
 					Label("Enter a search term above. Each search stays in its own tab.", TextColorVec(CurrentColorScheme.List.Muted))
 				case s.err != nil:
@@ -447,12 +447,12 @@ func ResultHeader(s *Search, r resultRow) (collapse bool) {
 			if st.FocusVisible {
 				ModAttrs(BorderWidth(1), BorderColorVec(CurrentColorScheme.FocusRing))
 			}
-			icon := SymDown
+			icon := IcoChevronDown
 			if s.collapsed[file] {
-				icon = SymRight
+				icon = IcoChevronRight
 			}
 			Icon(icon, FontSize(10))
-			Icon(TypDocument, FontSize(13), TextColorVec(CurrentColorScheme.List.Muted))
+			Icon(IcoFileText, FontSize(13), TextColorVec(CurrentColorScheme.List.Muted))
 			Label(file.RelPath, FontWeight(WeightSemibold))
 			count := fmt.Sprintf("%d matches", r.count)
 			if r.count == 1 {
@@ -462,12 +462,12 @@ func ResultHeader(s *Search, r resultRow) (collapse bool) {
 		})
 		NextAccessName("copy_path")
 		NextAccessValue(file.RelPath)
-		if CtrlButton(SymCopy, "", true) {
+		if CtrlButton(IcoCopy, "", true) {
 			RequestTextCopy(file.Path)
 		}
 		NextAccessName("edit_file")
 		NextAccessValue(file.RelPath)
-		if CtrlButton(SymCode, "Edit", true) {
+		if CtrlButton(IcoCode, "Edit", true) {
 			line := r.match.Line
 			if s.selectedFile == file {
 				line = s.selectedLine
@@ -477,13 +477,13 @@ func ResultHeader(s *Search, r resultRow) (collapse bool) {
 		if len(appData.editors) > 0 {
 			NextAccessName("open_editor")
 			NextAccessValue(file.RelPath)
-			CtrlMenuButton(SymDown, "Open in…", func() {
+			CtrlMenuButton(IcoChevronDown, "Open in…", func() {
 				line := r.match.Line
 				if s.selectedFile == file {
 					line = s.selectedLine
 				}
 				for _, ed := range appData.editors {
-					if MenuItem(SymCode, ed.Name) {
+					if MenuItem(IcoCode, ed.Name) {
 						ed.Open(file.Path, line)
 					}
 				}

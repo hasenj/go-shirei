@@ -244,6 +244,7 @@ focused: true
 | `role` | Kind, if stamped |
 | `value` | Snapshot, if stamped (newlines flattened to spaces) |
 | `checked` | `true` when stamped true |
+| `selected` | `true` when stamped true (`NextAccessSelected`, e.g. table rows, tree items) |
 | `focused` / `hovered` | This pass (`focused` is true on the leaf and every ancestor) |
 | `z` | Stacking, if non-zero |
 | `scroll` | `ox oy max: mx my` if this node is a scrollport |

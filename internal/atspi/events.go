@@ -80,7 +80,7 @@ func (b *Bridge) changes(old map[dbus.ObjectPath]element, oldOrder []dbus.Object
 		for _, s := range []struct {
 			bit  uint
 			name string
-		}{{1, "active"}, {4, "checked"}, {7, "editable"}, {8, "enabled"}, {11, "focusable"}, {12, "focused"}, {24, "sensitive"}, {25, "showing"}, {30, "visible"}, {41, "checkable"}} {
+		}{{1, "active"}, {4, "checked"}, {7, "editable"}, {8, "enabled"}, {11, "focusable"}, {12, "focused"}, {22, "selected"}, {24, "sensitive"}, {25, "showing"}, {30, "visible"}, {41, "checkable"}} {
 			a, c := before[s.bit/32]&(1<<(s.bit%32)), after[s.bit/32]&(1<<(s.bit%32))
 			if a == c {
 				continue

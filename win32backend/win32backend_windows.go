@@ -217,6 +217,9 @@ func createWindow() error {
 		return fmt.Errorf("CreateWindowEx: %w", err)
 	}
 	currentWindow.hwnd = syscall.Handle(h)
+	if procAvailable(procDragAcceptFiles) {
+		procDragAcceptFiles.Call(h, 1)
+	}
 	return nil
 }
 
@@ -304,6 +307,11 @@ func wndProc(hWnd, msg, wparam, lparam uintptr) uintptr {
 		if currentWindow.winUndecorated {
 			return undecoratedHitTest(hWnd, lparam)
 		}
+	case wmSetcursor:
+		if uint16(lparam&0xffff) == htClient {
+			procSetCursor.Call(uintptr(cursorHandle(currentWindow.lastCursor)))
+			return 1
+		}
 	case wmNcpaint:
 		if currentWindow.winTransparent {
 			if !currentWindow.presentingLayered {
@@ -366,6 +374,7 @@ func wndProc(hWnd, msg, wparam, lparam uintptr) uintptr {
 		return 0
 	case wmKillfocus:
 		currentWindow.pendingHi = 0
+		currentWindow.mouseDownMask = 0
 		shirei.GetInputState().DownKeys = nil
 		shirei.GetInputState().Modifiers = 0
 		shirei.GetInputState().MouseButton = 0
@@ -374,39 +383,63 @@ func wndProc(hWnd, msg, wparam, lparam uintptr) uintptr {
 		noteInput()
 		return 0
 
+	case wmCapturechanged:
+		if lparam != uintptr(currentWindow.hwnd) {
+			currentWindow.mouseDownMask = 0
+			shirei.GetInputState().MouseButton = 0
+		}
+		return 0
+
 	case wmMousemove:
+		if !currentWindow.trackingMouse && procAvailable(procTrackMouseEvent) {
+			tme := trackMouseEvent{
+				Size:      uint32(unsafe.Sizeof(trackMouseEvent{})),
+				Flags:     tmeLeave,
+				HwndTrack: currentWindow.hwnd,
+			}
+			if r, _, _ := procTrackMouseEvent.Call(uintptr(unsafe.Pointer(&tme))); r != 0 {
+				currentWindow.trackingMouse = true
+			}
+		}
 		onMouse(lparam, 0, 0)
 		noteInput()
 		return 0
 
-	case wmLbuttondown:
-		commitImeBeforeInterruption()
-		procSetCapture.Call(uintptr(currentWindow.hwnd))
-		onMouse(lparam, int(shirei.MousePrimary), int(shirei.MouseClick))
+	case wmMouseleave:
+		currentWindow.trackingMouse = false
+		if currentWindow.mouseDownMask != 0 {
+			return 0
+		}
+		if capHwnd, _, _ := procGetCapture.Call(); capHwnd == uintptr(currentWindow.hwnd) {
+			return 0
+		}
+		currentWindow.pendingMousePark = false
+		currentWindow.mouseOffscreen = true
+		shirei.GetInputState().MousePoint = shirei.Vec2{-1, -1}
 		noteInput()
+		return 0
+
+	case wmLbuttondown:
+		onMouseButtonDown(lparam, shirei.MousePrimary)
 		return 0
 	case wmLbuttonup:
-		procReleaseCapture.Call()
-		onMouse(lparam, int(shirei.MousePrimary), int(shirei.MouseRelease))
-		noteInput()
+		onMouseButtonUp(lparam, shirei.MousePrimary)
 		return 0
 	case wmRbuttondown:
-		commitImeBeforeInterruption()
-		onMouse(lparam, int(shirei.MouseSecondary), int(shirei.MouseClick))
-		noteInput()
+		onMouseButtonDown(lparam, shirei.MouseSecondary)
 		return 0
 	case wmRbuttonup:
-		onMouse(lparam, int(shirei.MouseSecondary), int(shirei.MouseRelease))
-		noteInput()
+		onMouseButtonUp(lparam, shirei.MouseSecondary)
 		return 0
 	case wmMbuttondown:
-		commitImeBeforeInterruption()
-		onMouse(lparam, int(shirei.MouseTertiary), int(shirei.MouseClick))
-		noteInput()
+		onMouseButtonDown(lparam, shirei.MouseTertiary)
 		return 0
 	case wmMbuttonup:
-		onMouse(lparam, int(shirei.MouseTertiary), int(shirei.MouseRelease))
-		noteInput()
+		onMouseButtonUp(lparam, shirei.MouseTertiary)
+		return 0
+
+	case wmDropfiles:
+		onDropFiles(wparam)
 		return 0
 
 	case wmMousewheel:
@@ -589,6 +622,14 @@ func produceFrame(cw, ch int) (out shirei.FrameOutputData, skipped bool) {
 	flushAccessAction()
 
 	out = shirei.RunFrameFnLocked(currentWindow.frameFn)
+	parked := false
+	if currentWindow.pendingMousePark && currentWindow.mouseDownMask == 0 {
+		currentWindow.pendingMousePark = false
+		currentWindow.mouseOffscreen = true
+		shirei.GetInputState().MousePoint = shirei.Vec2{-1, -1}
+		shirei.RequestNextFrame()
+		parked = true
+	}
 	updateAccess(out.Access, out.AccessChanged)
 	updateImeCandidateWindow()
 
@@ -602,7 +643,12 @@ func produceFrame(cw, ch int) (out shirei.FrameOutputData, skipped bool) {
 		openURL(out.OpenURL)
 	}
 
-	currentWindow.wantsFrame = out.NextFrameRequested
+	if out.Cursor != currentWindow.lastCursor {
+		currentWindow.lastCursor = out.Cursor
+		applyWin32CursorIfOwned(currentWindow)
+	}
+
+	currentWindow.wantsFrame = out.NextFrameRequested || parked
 	// Keep the timer running even when this frame settled: a later
 	// RequestNextFrame from a background goroutine must be able to wake
 	// the message loop (same role as cocoa's always-ticking CADisplayLink).
@@ -778,6 +824,81 @@ func stopTimer() {
 //  Input translation (Win32 messages -> shirei input globals; sample, not queue)
 // -----------------------------------------------------------------------------
 
+func onMouseButtonDown(lparam uintptr, button shirei.MouseButton) {
+	commitImeBeforeInterruption()
+	if currentWindow.mouseDownMask == 0 {
+		procSetCapture.Call(uintptr(currentWindow.hwnd))
+	}
+	currentWindow.mouseDownMask |= 1 << uint(button)
+	onMouse(lparam, int(button), int(shirei.MouseClick))
+	noteInput()
+}
+
+func onMouseButtonUp(lparam uintptr, button shirei.MouseButton) {
+	currentWindow.mouseDownMask &^= 1 << uint(button)
+	if currentWindow.mouseDownMask == 0 {
+		procReleaseCapture.Call()
+	}
+	onMouse(lparam, int(button), int(shirei.MouseRelease))
+	if currentWindow.mouseDownMask == 0 {
+		cw, ch := clientSize()
+		x := int(int16(lparam & 0xffff))
+		y := int(int16((lparam >> 16) & 0xffff))
+		if x < 0 || y < 0 || x >= cw || y >= ch {
+			currentWindow.trackingMouse = false
+			currentWindow.pendingMousePark = true
+		}
+	}
+	noteInput()
+}
+
+func onDropFiles(hdrop uintptr) {
+	if hdrop == 0 || !procAvailable(procDragFinish) {
+		return
+	}
+	defer procDragFinish.Call(hdrop)
+
+	if procAvailable(procDragQueryPoint) {
+		var pt win32Point
+		if r, _, _ := procDragQueryPoint.Call(hdrop, uintptr(unsafe.Pointer(&pt))); r != 0 {
+			scale := shirei.GetHost().WindowScale
+			if scale <= 0 {
+				scale = dpiScale()
+			}
+			if scale <= 0 {
+				scale = 1
+			}
+			currentWindow.mouseOffscreen = false
+			currentWindow.pendingMousePark = false
+			shirei.GetInputState().MousePoint = shirei.Vec2{float32(pt.X) / scale, float32(pt.Y) / scale}
+		}
+	}
+	if !procAvailable(procDragQueryFileW) {
+		return
+	}
+	count, _, _ := procDragQueryFileW.Call(hdrop, uintptr(0xFFFFFFFF), 0, 0)
+	added := false
+	for i := uintptr(0); i < count; i++ {
+		n, _, _ := procDragQueryFileW.Call(hdrop, i, 0, 0)
+		if n == 0 {
+			continue
+		}
+		buf := make([]uint16, n+1)
+		got, _, _ := procDragQueryFileW.Call(hdrop, i, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+		if got == 0 {
+			continue
+		}
+		if got > uintptr(len(buf)) {
+			got = uintptr(len(buf))
+		}
+		currentWindow.pendingDroppedFiles = append(currentWindow.pendingDroppedFiles, string(utf16.Decode(buf[:got])))
+		added = true
+	}
+	if added {
+		noteInput()
+	}
+}
+
 // onMouse records pointer position (and an optional click/release). lParam packs
 // the client-area position in device pixels; shirei works in logical points.
 func onMouse(lparam uintptr, button, action int) {
@@ -790,7 +911,11 @@ func onMouse(lparam uintptr, button, action int) {
 
 	np := shirei.Vec2{x, y}
 	prev := shirei.GetInputState().MousePoint
-	shirei.GetFrameInput().Motion = shirei.Vec2Add(shirei.GetFrameInput().Motion, shirei.Vec2Sub(np, prev))
+	if !currentWindow.mouseOffscreen && prev != (shirei.Vec2{-1, -1}) {
+		shirei.GetFrameInput().Motion = shirei.Vec2Add(shirei.GetFrameInput().Motion, shirei.Vec2Sub(np, prev))
+	}
+	currentWindow.mouseOffscreen = false
+	currentWindow.pendingMousePark = false
 	shirei.GetInputState().MousePoint = np
 
 	updateModifiers()
@@ -809,6 +934,7 @@ func onMouse(lparam uintptr, button, action int) {
 // Sign is negated to match shirei's convention (as cocoabackend does); ~30 pts
 // per notch approximates the cocoa feel. horizontal => x axis.
 func onWheel(wparam uintptr, horizontal bool) {
+	updateModifiers()
 	delta := float32(int16((wparam>>16)&0xffff)) / 120
 	amt := -delta * 30
 	if horizontal {
@@ -865,11 +991,14 @@ func appendPendingText(s string) {
 }
 
 func flushPendingText() {
-	if currentWindow.pendingText == "" {
-		return
+	if currentWindow.pendingText != "" {
+		shirei.GetFrameInput().Text += currentWindow.pendingText
+		currentWindow.pendingText = ""
 	}
-	shirei.GetFrameInput().Text += currentWindow.pendingText
-	currentWindow.pendingText = ""
+	if len(currentWindow.pendingDroppedFiles) > 0 {
+		shirei.GetFrameInput().DroppedFiles = append(shirei.GetFrameInput().DroppedFiles, currentWindow.pendingDroppedFiles...)
+		currentWindow.pendingDroppedFiles = nil
+	}
 }
 
 func onImeComposition(lparam uintptr) {
@@ -889,8 +1018,33 @@ func onImeComposition(lparam uintptr) {
 			clearComposition()
 			return
 		}
-		setCompositionUTF16(u16)
+		cursorUTF16 := -1
+		if lparam&gcsCursorpos != 0 {
+			if pos, ok := imeCompositionCursor(himc); ok {
+				cursorUTF16 = pos
+			}
+		}
+		setCompositionUTF16(u16, cursorUTF16)
+	} else if lparam&gcsCursorpos != 0 {
+		u16 := imeCompositionUTF16(himc, gcsCompstr)
+		if len(u16) == 0 {
+			return
+		}
+		cursorUTF16 := -1
+		if pos, ok := imeCompositionCursor(himc); ok {
+			cursorUTF16 = pos
+		}
+		setCompositionUTF16(u16, cursorUTF16)
 	}
+}
+
+func imeCompositionCursor(himc uintptr) (int, bool) {
+	ret, _, _ := procImmGetCompositionString.Call(himc, gcsCursorpos, 0, 0)
+	pos := int32(ret)
+	if pos < 0 {
+		return 0, false
+	}
+	return int(pos), true
 }
 
 func imeContext() (uintptr, func()) {
@@ -937,8 +1091,11 @@ func clearComposition() {
 	shirei.GetInputState().CompositionSel = [2]int{}
 }
 
-func setCompositionUTF16(u16 []uint16) {
-	cursor := utf16UnitOffsetToRuneOffset(u16, len(u16))
+func setCompositionUTF16(u16 []uint16, cursorUTF16 int) {
+	if cursorUTF16 < 0 {
+		cursorUTF16 = len(u16)
+	}
+	cursor := utf16UnitOffsetToRuneOffset(u16, cursorUTF16)
 	shirei.GetInputState().Composition = string(utf16.Decode(u16))
 	shirei.GetInputState().CompositionSel = [2]int{cursor, cursor}
 }
@@ -1181,6 +1338,79 @@ func setClipboard(s string) {
 	procGlobalUnlock.Call(h)
 	// On success the system owns the handle; don't free it.
 	procSetClipboardData.Call(cfUnicodeText, h)
+}
+
+// -----------------------------------------------------------------------------
+//  cursors
+// -----------------------------------------------------------------------------
+
+var win32CursorIDC = [shirei.CursorCount]uintptr{
+	shirei.CursorDefault:    idcArrow,
+	shirei.CursorPointer:    idcHand,
+	shirei.CursorText:       idcIbeam,
+	shirei.CursorCrosshair:  idcCross,
+	shirei.CursorMove:       idcSizeall,
+	shirei.CursorGrab:       idcHand,
+	shirei.CursorGrabbing:   idcHand,
+	shirei.CursorNotAllowed: idcNo,
+	shirei.CursorEWResize:   idcSizewe,
+	shirei.CursorNSResize:   idcSizens,
+	shirei.CursorNESWResize: idcSizenesw,
+	shirei.CursorNWSEResize: idcSizenwse,
+	shirei.CursorWait:       idcWait,
+	shirei.CursorProgress:   idcAppstarting,
+}
+
+var win32Cursors [shirei.CursorCount]syscall.Handle
+
+func cursorHandle(shape shirei.CursorShape) syscall.Handle {
+	if shape >= shirei.CursorCount {
+		shape = shirei.CursorDefault
+	}
+	if h := win32Cursors[shape]; h != 0 {
+		return h
+	}
+	idc := win32CursorIDC[shape]
+	if idc == 0 {
+		idc = idcArrow
+	}
+	r, _, _ := procLoadCursorW.Call(0, idc)
+	if r == 0 && idc != idcArrow {
+		r, _, _ = procLoadCursorW.Call(0, idcArrow)
+	}
+	win32Cursors[shape] = syscall.Handle(r)
+	return syscall.Handle(r)
+}
+
+func windowFromPoint(pt win32Point) uintptr {
+	if unsafe.Sizeof(uintptr(0)) == 8 {
+		packed := uintptr(uint64(uint32(pt.X)) | (uint64(uint32(pt.Y)) << 32))
+		r, _, _ := procWindowFromPoint.Call(packed)
+		return r
+	}
+	r, _, _ := procWindowFromPoint.Call(uintptr(uint32(pt.X)), uintptr(uint32(pt.Y)))
+	return r
+}
+
+func applyWin32CursorIfOwned(w *windowState) {
+	if w == nil || w.hwnd == 0 {
+		return
+	}
+	if capHwnd, _, _ := procGetCapture.Call(); capHwnd == uintptr(w.hwnd) {
+		procSetCursor.Call(uintptr(cursorHandle(w.lastCursor)))
+		return
+	}
+	var pt win32Point
+	if ok, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt))); ok == 0 {
+		return
+	}
+	if windowFromPoint(pt) != uintptr(w.hwnd) {
+		return
+	}
+	lparam := uintptr(uint16(pt.X)) | (uintptr(uint16(pt.Y)) << 16)
+	if ht, _, _ := procSendMessageW.Call(uintptr(w.hwnd), wmNchittest, 0, lparam); ht == htClient {
+		procSetCursor.Call(uintptr(cursorHandle(w.lastCursor)))
+	}
 }
 
 // -----------------------------------------------------------------------------

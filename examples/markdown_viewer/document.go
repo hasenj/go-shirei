@@ -77,7 +77,7 @@ const (
 type TableCell struct {
 	Text  string
 	Spans []ItemSpan
-	Links []LinkSpan
+	Links []docLinkSpan
 	Align CellAlign
 }
 
@@ -89,8 +89,8 @@ type ItemSpan struct {
 	Code     bool
 }
 
-// LinkSpan is a rune range on DisplayItem.Text with a link target.
-type LinkSpan struct {
+// docLinkSpan is a rune range on DisplayItem.Text with a link target.
+type docLinkSpan struct {
 	From, To int
 	Target   string
 }
@@ -109,7 +109,7 @@ type DisplayItem struct {
 	Kind         ItemKind
 	Text         string
 	Spans        []ItemSpan
-	Links        []LinkSpan
+	Links        []docLinkSpan
 	Cells        []TableCell // KindTableRow
 	Indent       float32
 	QuoteDepth   int
@@ -538,7 +538,7 @@ func (lx *lowerer) uniqueFragment(base string) string {
 type inlineResult struct {
 	text  string
 	spans []ItemSpan
-	links []LinkSpan
+	links []docLinkSpan
 }
 
 type inlineStyle struct {
@@ -550,7 +550,7 @@ type inlineStyle struct {
 func lowerInlines(n ast.Node, source []byte) inlineResult {
 	var b strings.Builder
 	var spans []ItemSpan
-	var links []LinkSpan
+	var links []docLinkSpan
 	runeCount := 0
 	appendRunes := func(s string) (from, to int) {
 		from = runeCount
@@ -572,7 +572,7 @@ func lowerInlines(n ast.Node, source []byte) inlineResult {
 			})
 		}
 		if linkTarget != "" {
-			links = append(links, LinkSpan{From: from, To: to, Target: linkTarget})
+			links = append(links, docLinkSpan{From: from, To: to, Target: linkTarget})
 		}
 	}
 	var walk func(ast.Node, inlineStyle, string)

@@ -17,7 +17,7 @@ func main() {
 				FixSize(412, 412), Corners(92),
 				Background(208, 72, 48, 1), Grad(-18, 8, -10, 0), Center,
 			), func() {
-				Icon(TypCamera, FontSize(224), TextColor(0, 0, 99, 1))
+				Icon(IcoCamera, FontSize(224), TextColor(0, 0, 99, 1))
 			})
 		})
 	})

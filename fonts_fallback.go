@@ -96,6 +96,11 @@ func scriptBucketFor(ch rune) scriptBucket {
 	if isEmojiRune(ch) {
 		return bucketEmoji
 	}
+	// CJK Symbols and Punctuation, Compatibility Forms, and Fullwidth Forms
+	// report language.Common and would otherwise miss in Latin-only faces.
+	if (ch >= 0x3000 && ch <= 0x303F) || (ch >= 0xFE30 && ch <= 0xFE4F) || (ch >= 0xFF00 && ch <= 0xFFEF) {
+		return bucketHan
+	}
 	switch language.LookupScript(ch) {
 	case language.Latin, language.Common, language.Inherited:
 		return bucketLatin

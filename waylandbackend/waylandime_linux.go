@@ -377,11 +377,14 @@ func appendPendingText(s string) {
 }
 
 func flushPendingText() {
-	if currentWindow.pendingText == "" {
-		return
+	if currentWindow.pendingText != "" {
+		shirei.GetFrameInput().Text += currentWindow.pendingText
+		currentWindow.pendingText = ""
 	}
-	shirei.GetFrameInput().Text += currentWindow.pendingText
-	currentWindow.pendingText = ""
+	if len(currentWindow.pendingDroppedFiles) > 0 {
+		shirei.GetFrameInput().DroppedFiles = append(shirei.GetFrameInput().DroppedFiles, currentWindow.pendingDroppedFiles...)
+		currentWindow.pendingDroppedFiles = nil
+	}
 }
 
 // textInputConsumesKeys reports whether the IME currently owns key delivery

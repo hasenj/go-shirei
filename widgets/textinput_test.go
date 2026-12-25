@@ -578,7 +578,7 @@ func TestTextInputMultilineGeometryEdges(t *testing.T) {
 	})
 
 	t.Run("soft wrap boundary supports both affinities", func(t *testing.T) {
-		wrapW := ShapeText("hello ", attrs).Lines[0].Width + 0.1
+		wrapW := max(ShapeText("hello ", attrs).Lines[0].Width, ShapeText("world", attrs).Lines[0].Width) + 1
 		shaped := ShapeTextMax("hello world", attrs, wrapW)
 		if len(shaped.Lines) < 2 {
 			t.Fatalf("text did not wrap; lines = %d", len(shaped.Lines))

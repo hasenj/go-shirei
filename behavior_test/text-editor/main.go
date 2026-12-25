@@ -94,7 +94,7 @@ func main() {
 			case 96:
 				check(doc.LineCount() == 25001, "undo restores the large document")
 				readOnly = true
-				doc.SetSelection(LinePos{25000, 0}, LinePos{25000, 4})
+				doc.SetSelection(LinePos{Line: 25000, Rune: 0}, LinePos{Line: 25000, Rune: 4})
 			case 100:
 				GetFrameInput().Text = "blocked"
 			case 104:
@@ -114,19 +114,19 @@ func main() {
 			case 130:
 				check(doc.Line(25000) == "最後の行", "undo survives locking and unlocking")
 				doc.SetText("a\tvalue\nabc\tvalue\nabcd\tvalue\n\nabאבcd")
-				doc.SetSelection(LinePos{0, 2}, LinePos{0, 2})
+				doc.SetSelection(LinePos{Line: 0, Rune: 2}, LinePos{Line: 0, Rune: 2})
 			case 136:
 				tabX, firstY = view.Caret.Origin[0], view.Caret.Origin[1]
-				doc.SetSelection(LinePos{1, 4}, LinePos{1, 4})
+				doc.SetSelection(LinePos{Line: 1, Rune: 4}, LinePos{Line: 1, Rune: 4})
 			case 142:
 				check(math.Abs(float64(view.Caret.Origin[0]-tabX)) < .01, "tabs after different prefixes reach the same stop")
 				rowHeight = view.Caret.Origin[1] - firstY
-				doc.SetSelection(LinePos{2, 5}, LinePos{2, 5})
+				doc.SetSelection(LinePos{Line: 2, Rune: 5}, LinePos{Line: 2, Rune: 5})
 			case 148:
 				style := TextStyle(Fonts(Monospace...), FontSize(14*ComfortScale()))
 				stop := ShapeText("    ", style).Lines[0].Width
 				check(math.Abs(float64(view.Caret.Origin[0]-tabX-stop)) < .01, "tab at a stop advances another four spaces")
-				doc.SetSelection(LinePos{0, 1}, LinePos{4, 3})
+				doc.SetSelection(LinePos{Line: 0, Rune: 1}, LinePos{Line: 4, Rune: 3})
 			case 156:
 				var rows []float32
 				fullHeight := true

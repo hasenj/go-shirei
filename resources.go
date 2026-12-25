@@ -25,8 +25,9 @@ const shapeCacheCap = 4096
 
 type Resources struct {
 	// Fonts
-	faces   []FontFace // index 0 is nil-like
-	faceMap map[FaceLookupKey]FontId
+	faces       []FontFace // index 0 is nil-like
+	faceMap     map[FaceLookupKey]FontId
+	familyFaces map[string][]FontId // lowercased family name -> registered faces
 	// fontLookupEpoch bumps when the face registry gains faces that can
 	// change LookupFace or FallbackFontFor (UseFontFiles, UseFontBytes,
 	// end of background system scan). The frame/measure thread drops the
@@ -43,6 +44,7 @@ type Resources struct {
 	shapeCache        *lru.Cache[uint64, ShapedText]
 	shapeCacheEpoch   uint64
 	coloredGlyphCache *lru.Cache[coloredGlyphKey, *GlyphRunData]
+	iconRunCache      *lru.Cache[iconRunKey, iconRunEntry]
 
 	// CachedMeasure results (hash(key)+maxSize+host salts → size)
 	measureCache *lru.Cache[uint64, Vec2]
@@ -62,11 +64,12 @@ type Resources struct {
 	// Soft-render corner masks
 	fillCornerCache   map[uint16]*cornerMask
 	borderCornerCache map[borderCornerKey]*cornerMask
+	circleMaskCache   map[uint16]*cornerMask
 
 	// Scaled images
 	scaledImageCache map[scaledKey]*scaledEntry
 	scaleMotionById  map[ImageId]scaleMotion
-	imageOpacityById map[ImageId]imageOpacity
+	imageOpacityById map[imageOpacityKey]imageOpacity
 
 	// Image registry (guarded by imageMu; safe from any goroutine).
 	imageMu                sync.RWMutex
@@ -98,19 +101,22 @@ func NewResources() *Resources {
 	r := &Resources{
 		faces:               make([]FontFace, 1),
 		faceMap:             make(map[FaceLookupKey]FontId),
+		familyFaces:         make(map[string][]FontId),
 		hbfonts:             make(map[FontId]*harfbuzz.Font),
 		unwrappedCache:      lru.New[uint64, unwrappedShaped](lru.WithCapacity(shapeCacheCap)),
 		shapeCache:          lru.New[uint64, ShapedText](lru.WithCapacity(shapeCacheCap)),
 		coloredGlyphCache:   lru.New[coloredGlyphKey, *GlyphRunData](lru.WithCapacity(shapeCacheCap)),
+		iconRunCache:        lru.New[iconRunKey, iconRunEntry](lru.WithCapacity(1024)),
 		measureCache:        lru.New[uint64, Vec2](lru.WithCapacity(8192)),
 		glyphOutlineMemo:    make(map[glyphOutlineKey]font.GlyphOutline),
 		glyphMap:            make(map[GlyphKey]*list.Element),
 		glyphList:           list.New(),
 		fillCornerCache:     map[uint16]*cornerMask{},
 		borderCornerCache:   map[borderCornerKey]*cornerMask{},
+		circleMaskCache:     map[uint16]*cornerMask{},
 		scaledImageCache:    map[scaledKey]*scaledEntry{},
 		scaleMotionById:     map[ImageId]scaleMotion{},
-		imageOpacityById:    map[ImageId]imageOpacity{},
+		imageOpacityById:    map[imageOpacityKey]imageOpacity{},
 		imageIds:            make([]*ImageData, 1, 1024),
 		imageKeys:           make(map[any]ImageId),
 		imageKeyOf:          make([]any, 1, 1024),
@@ -147,6 +153,7 @@ func (r *Resources) syncShapeCachesToEpoch() {
 	r.unwrappedCache = lru.New[uint64, unwrappedShaped](lru.WithCapacity(shapeCacheCap))
 	r.shapeCache = lru.New[uint64, ShapedText](lru.WithCapacity(shapeCacheCap))
 	r.coloredGlyphCache = lru.New[coloredGlyphKey, *GlyphRunData](lru.WithCapacity(shapeCacheCap))
+	r.iconRunCache = lru.New[iconRunKey, iconRunEntry](lru.WithCapacity(1024))
 	r.shapeCacheEpoch = epoch
 }
 

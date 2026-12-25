@@ -185,7 +185,7 @@ func TestShowcaseFixture(t *testing.T) {
 
 func TestLinkTargetAtTrailingWhitespace(t *testing.T) {
 	text := "see link here"
-	links := []LinkSpan{{From: 4, To: 8, Target: "https://example.com"}} // "link"
+	links := []docLinkSpan{{From: 4, To: 8, Target: "https://example.com"}} // "link"
 	if target, ok := linkTargetAt(links, 4); !ok || target != "https://example.com" {
 		t.Fatalf("link start: ok=%v target=%q", ok, target)
 	}

@@ -287,6 +287,10 @@ func msaaRole(self, child, out uintptr) uintptr {
 		switch p.node.Role {
 		case "button":
 			role = 43
+		case "link":
+			role = 30
+		case "combobox":
+			role = 46
 		case "checkbox", "switch":
 			role = 44
 		case "radio":
@@ -306,6 +310,16 @@ func msaaRole(self, child, out uintptr) uintptr {
 			role = 11
 		case "menuitem":
 			role = 12
+		case "table", "grid":
+			role = 24
+		case "row":
+			role = 28
+		case "tree":
+			role = 35
+		case "treeitem":
+			role = 36
+		case "spinbutton":
+			role = 52
 		}
 	}
 	*(*accessVariant)(unsafe.Pointer(out)) = accessInt(role)
@@ -322,6 +336,12 @@ func msaaStateBits(p *accessProvider, active, visible bool) int32 {
 	}
 	if n.Checked {
 		state |= 16
+	}
+	if n.Selected {
+		state |= 2
+	}
+	if n.Role == "row" || n.Role == "treeitem" {
+		state |= 0x200000
 	}
 	if n.Focusable {
 		state |= 0x100000

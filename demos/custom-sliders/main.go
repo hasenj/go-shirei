@@ -85,8 +85,8 @@ func appleCard() {
 		Background(0, 0, 18, 1),
 		BorderWidth(1), BorderColor(0, 0, 100, 0.08),
 	), func() {
-		appleRow(TypAdjustBrightness, "Display", &appleDisp)
-		appleRow(SymAudio, "Sound", &appleSnd)
+		appleRow(IcoSun, "Display", &appleDisp)
+		appleRow(IcoMusic, "Sound", &appleSnd)
 	})
 }
 
@@ -150,8 +150,8 @@ func materialCard() {
 	Container(Attrs(Gap(16), Pad(16), Corners(8),
 		Background(270, 30, 97, 1),
 	), func() {
-		materialRow(TypPhone, "Call volume", &matCall)
-		materialRow(TypVolumeUp, "Media volume", &matMedia)
+		materialRow(IcoSmartphone, "Call volume", &matCall)
+		materialRow(IcoVolume2, "Media volume", &matMedia)
 	})
 }
 

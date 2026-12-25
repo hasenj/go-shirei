@@ -1,5 +1,43 @@
 # Changelog
 
+## v0.11.0 - 2026-12-26
+
+### Framework features
+
+* **Icons and default theme refresh:** Bundled Lucide icon set with optical icon sizing, redesigned light and dark color schemes and presets with semantic surfaces and tones, and configurable widget geometry looks.
+* **2D and horizontal scrolling:** Scrollbars now support both axes with automatic corner-gap handling, Shift+Wheel horizontal scrolling, horizontal scrolling and active-tab reveal in tab strips, and scrolling any element into view across nested viewports.
+* **Mouse cursor shapes:** Native pointer, text, resize, grab, wait, and crosshair cursors across macOS, Windows, Wayland, X11, and Web, with automatic drag locking and sensible defaults on stock widgets.
+* **Table upgrades:** Synchronized horizontal scrolling between headers and virtualized rows, draggable resizable columns with double-click auto-fit, built-in single and multi-row selection, and keyboard row navigation.
+* **Tooltips, context menus, and submenus:** Hover tooltips with delay and automatic edge flipping, right-click context menus, checkable and radio menu items with shortcut hints, and cascading submenus.
+* **Controls, keyboard navigation, and dialogs:** Stronger hover and pressed visual feedback across all stock widgets; consistent disabled states across form controls; read-only mode, max-length limits, validation errors, clear buttons, and prefix/suffix slots on text inputs; scrollbars on multiline text areas; arrow-key navigation in radio groups, tab strips, and virtual lists; automatic focus restoration when modals close; plus dropdown selects, resizable split panes, alert/confirm dialogs, indeterminate progress bars, and graphical spinners.
+* **Text and editor upgrades:** Single- and multi-line ellipsis truncation, selectable read-only text and large text views, clickable inline links and tagged spans inside paragraphs, configurable line height and line gap, customizable underline thickness/offset/color, mid-word wrapping, Japanese/CJK kinsoku line-breaking rules, nearest-weight font face matching (with iOS Hiragino Sans support), optional word wrap in the document editor, and built-in Find & Replace with undoable replace-all.
+* **Rich desktop widgets:** Virtualized tree views, numeric spin boxes, interactive color pickers (inline and popover), calendar date pickers, sidebar navigation lists with section headings and trailing badges, and vertical tab strips with icons and disabled states, with expanded screen-reader roles.
+* **Layout and drawing primitives:** Responsive cross-axis maximum-size clamping, per-axis extrinsic width and height sizing, single-pass wrapping reflow inside flexible rows, edge- and corner-anchored floating elements, aspect-ratio constraints, opt-in flex shrinking, space-between/around/evenly alignment, separate row/column wrap gaps, 2D grids with column spans, in-flow offsets, sticky headers, per-side and dashed/dotted borders, angled and radial gradients, colored and inset shadows, image fit modes, 9-slice scaling, animated GIFs, and an antialiased, bounding-box-clipped vector drawing canvas with shared raster caching across software and GPU renderers.
+* **Scroll and touch responsiveness:** Hardware-timestamped touch velocity, touch claiming, and 1:1 drag cancellation on buttons; trackpad scroll phases; off-screen glyph prewarming; and longer parsed-font retention for smoother scrolling.
+
+### Behavior changes
+
+* Non-fixed maximum width and height limits now clamp downward to fit narrower parent containers instead of overriding the parent's wrap limit (fixed dimensions in scroll views are unaffected; explicitly opt out of parent clamping when wide overflowing content is intended).
+* Cross-axis expansion now stops at a container's maximum width or height instead of stretching past it.
+
+### Platform parity
+
+* External file drag-and-drop into windows now works on Windows, Wayland, X11, and Web in addition to macOS.
+* Clearing hover state when the cursor leaves a window, right- and middle-click support on macOS and Web, Android live dark-mode tracking, Windows window-position/hover hooks, Windows IME caret positioning, Linux dead-key composition, X11 live DPI updates, and Web touch scrolling and flinging.
+* **macOS and iOS polish:** macOS audio output recovers cleanly across system sleep and DarkWake; iOS gains 120Hz ProMotion frame pacing, safe-area backdrop and status-bar contrast syncing, and display-link pausing while backgrounded; and `shirei_mobilerun` preserves `go.work` workspaces and discovers `shirei.capabilities` inside subpackage directories.
+
+### Upgrading from v0.10.0
+
+* **Icon sets:** `Sym*` (Microns), `Typ*` (Typicons), `UseMicronFont`, `UseTypiconsFont`, and `Typicon` moved out of `go.hasen.dev/shirei/widgets` into `go.hasen.dev/shirei/icons/microns` and `go.hasen.dev/shirei/icons/typicons` (with Remix icons `Ri*` in `go.hasen.dev/shirei/icons/remix`). `IconGlyph`, `NoIcon`, and `Icon` stay in `go.hasen.dev/shirei/widgets` alongside the bundled Lucide `Ico*` constants, and `widgets.MenuIcon` now defaults to `IcoChevronDown`.
+* **Tables:** `widgets.TableExt` and `widgets.TableStyled` now return `(activated T, ok bool)` rather than void; ignore or handle the return values if you wrap or pass them as function values.
+* **Styled structs and tabs:** `ModalStyle` gained a `Border Vec4` field (`{ Background, Text, Border, Scrim Vec4 }`), and `TabStyle` gained `Pressed SurfaceColors` and `DisabledText Vec4` fields. Switch any unkeyed struct literals to keyed fields (zero values remain transparent/default). `TabItemStyled` keeps its signature; use `TabItemStyledExt` when passing `TabItemAttrs` (icons or disabled state).
+* **Surface colors:** `widgets.DefaultBackground` remains as an explicit light-surface color preset (updated to match the refreshed light palette); prefer `UseSurface` / `CurrentColorScheme` for theme-aware surfaces.
+* **Layout changes:** See *Behavior changes* above for downward `MaxSize` clamping and `Expand` clamping against `MaxSize`.
+
+### Demos
+
+* Added a unified Workbench demo (`demos/workbench`) with sidebar navigation showcasing widgets, horizontal and vertical tab strips, scrolling, tables, cursors, popups, text editing, layout, and drawing in light and dark modes.
+
 ## v0.10.0 - 2026-11-24
 
 ### Framework features

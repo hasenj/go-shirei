@@ -37,7 +37,7 @@ func postScreen() {
 	Container(Attrs(Row, Expand, CrossMid, Pad2(10, 14), BackgroundVec(colors.header)), func() {
 		Container(Attrs(FixWidth(86)), func() {
 			NextAccessName("back_to_feed")
-			if readerHeaderButton(SymLeft, feed.Label(), false, colors) {
+			if readerHeaderButton(IcoChevronLeft, feed.Label(), false, colors) {
 				closePost()
 			}
 		})
@@ -47,7 +47,7 @@ func postScreen() {
 		Container(Attrs(FixWidth(86), Row, MainAlign(AlignEnd)), func() {
 			NextAccessName("refresh_post")
 			NextAccessLabel("Refresh discussion")
-			if readerHeaderButton(SymRefresh, "", loading, colors) {
+			if readerHeaderButton(IcoRefreshCw, "", loading, colors) {
 				refreshPost()
 			}
 		})
@@ -120,7 +120,7 @@ func postHeaderRow(post *Item, commentsLoading bool, err string, width f32) {
 			if post.URL != "" {
 				Container(Attrs(Row, Wrap, CrossMid, Gap(10)), func() {
 					NextAccessName("read_article")
-					if ButtonStyled("Read article", ButtonAttrs{Icon: SymExternal, TextSize: 12},
+					if ButtonStyled("Read article", ButtonAttrs{Icon: IcoExternalLink, TextSize: 12},
 						ButtonLook{TextSize: 12, PadScale: .85},
 						readerButtonStyle(colors.featured, colors.accent, colors.accent), colors.accent) {
 						OpenURL(post.URL)
@@ -191,9 +191,9 @@ func commentRow(n *CommentNode, expanded, kidsLoading map[int]bool, author strin
 					if isLoading {
 						label = "Loading…"
 					}
-					icon := SymRight
+					icon := IcoChevronRight
 					if isExpanded {
-						icon = SymDown
+						icon = IcoChevronDown
 					}
 					NextAccessName("comment_replies")
 					NextAccessValue(fmt.Sprint(it.ID))

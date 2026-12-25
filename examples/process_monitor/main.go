@@ -309,7 +309,7 @@ func Toolbar() {
 	Container(Attrs(Row, Expand, CrossMid, Gap(8), Pad2(7, 10), UseSurface(SurfaceToolbar)), func() {
 		Container(Attrs(Row, CrossMid, Gap(5), FixWidth(290)), func() {
 			NextAccessName(NameBtnFind)
-			if Button(SymSearch, "") {
+			if Button(IcoSearch, "") {
 				appData.filterFocusReq = true
 			}
 			Container(Attrs(Grow(1)), func() {
@@ -349,14 +349,14 @@ func Toolbar() {
 							if st.Clicked {
 								appData.filter = ""
 							}
-							Icon(SymCancel, FontSize(10), TextColorVec(CurrentColorScheme.List.Muted))
+							Icon(IcoX, FontSize(10), TextColorVec(CurrentColorScheme.List.Muted))
 						})
 					}
 				}
 			})
 		})
 		NextAccessName("process_scope")
-		MenuButton(SymDown, processScopes[appData.scope], func() {
+		MenuButton(IcoChevronDown, processScopes[appData.scope], func() {
 			for i, label := range processScopes {
 				if MenuItem(NoIcon, label) {
 					appData.scope = i
@@ -373,9 +373,9 @@ func Toolbar() {
 		NextAccessValue("Smooth CPU value and row order (~3 s)")
 		CheckBox(&appData.smoothCPU, "Smooth CPU")
 		RefreshControls()
-		label, icon := "Pause", SymPause
+		label, icon := "Pause", IcoPause
 		if appData.paused {
-			label, icon = "Resume", SymPlay
+			label, icon = "Resume", IcoPlay
 		}
 		NextAccessName("pause_sampling")
 		NextAccessChecked(appData.paused)
@@ -384,7 +384,7 @@ func Toolbar() {
 		}
 		Container(Attrs(FixWidth(12)), func() {})
 		NextAccessName("btn_hot")
-		if Button(TypChartLine, "Hot") {
+		if Button(IcoChartLine, "Hot") {
 			appData.hotMode = true
 			appData.hotSelected = nil
 			appData.hotKillArmed = false
@@ -396,7 +396,7 @@ func Toolbar() {
 
 func RefreshControls() {
 	NextAccessName("refresh_interval")
-	MenuButton(SymDown, "Refresh  "+appData.refreshEvery.String(), func() {
+	MenuButton(IcoChevronDown, "Refresh  "+appData.refreshEvery.String(), func() {
 		for _, d := range []time.Duration{time.Second, 2 * time.Second, 5 * time.Second, 10 * time.Second} {
 			if MenuItem(NoIcon, d.String()) {
 				appData.refreshEvery = d
@@ -664,13 +664,13 @@ func nameCell(p *Process) {
 		name = p.Cmdline
 	}
 	Container(Attrs(Row, CrossMid, Clip, Gap(4)), func() {
-		pinGlyph := TypPinOutline
+		pinGlyph := IcoPin
 		pinColor := rowInk(p)
 		if rowSelected(p) {
 			pinColor = rowInk(p)
 		}
 		if p.Pinned {
-			pinGlyph = TypPin
+			pinGlyph = IcoPin
 			pinColor = Vec4{35, 80, 48, lifeAlpha(p)}
 		}
 		Container(Attrs(FixWidth(14), CrossMid), func() {
@@ -856,35 +856,35 @@ func SelectedPanel() {
 			}
 			NextAccessName(NameBtnPin)
 			NextAccessChecked(p.Pinned)
-			if CtrlButton(TypPin, pinLabel, true) {
+			if CtrlButton(IcoPin, pinLabel, true) {
 				p.Pinned = !p.Pinned
 			}
 			if p.Running() {
 				if appData.killArmed {
 					NextAccessName(NameBtnKillConfirm)
 					NextButtonType(ButtonDestructive)
-					if CtrlButton(SymDelete, "Confirm end", true) {
+					if CtrlButton(IcoTrash2, "Confirm end", true) {
 						if err := Kill(p.PID); err != nil {
 							ToastExt(ToastAttrs{
-								Icon:       SymFail,
+								Icon:       IcoCircleX,
 								Title:      "Kill failed",
 								Body:       err.Error(),
 								Background: ToastBackgroundDanger,
 							})
 						} else {
-							Toast(SymPass, "Kill sent", fmt.Sprintf("pid %d", p.PID))
+							Toast(IcoCircleCheck, "Kill sent", fmt.Sprintf("pid %d", p.PID))
 						}
 						appData.killArmed = false
 					}
 				} else {
 					NextAccessName(NameBtnKill)
-					if CtrlButton(SymDelete, "End process…", true) {
+					if CtrlButton(IcoTrash2, "End process…", true) {
 						appData.killArmed = true
 					}
 				}
 			}
 			NextAccessName(NameBtnDeselect)
-			if CtrlButton(SymCancel, "", true) {
+			if CtrlButton(IcoX, "", true) {
 				appData.selected = nil
 				appData.killArmed = false
 			}
@@ -903,7 +903,7 @@ func SelectedPanel() {
 			Label(fmt.Sprintf("Parent %d", p.PPID), FontSize(10), TextColorVec(CurrentColorScheme.List.Muted))
 			Label("Started "+formatTime(p.StartTime), FontSize(10), TextColorVec(CurrentColorScheme.List.Muted))
 			NextAccessName("process_details")
-			CtrlMenuButton(SymDown, "Details", func() {
+			CtrlMenuButton(IcoChevronDown, "Details", func() {
 				Container(Attrs(MaxWidth(520), Gap(6), Pad(6)), func() {
 					detailLine("Working directory", p.Details.Cwd)
 					detailLine("Executable", exe)

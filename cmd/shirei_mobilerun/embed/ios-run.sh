@@ -204,9 +204,52 @@ fi
 
 # Optional: wire a local shirei module via go.work when the package lives
 # outside it (e.g. examples with their own go.mod). Set SHIREI_MODULE to the
-# path of a checkout that has the iOS backend.
+# path of a checkout that has the iOS backend. When an existing parent go.work
+# is active, preserve all of its workspace modules (such as sibling packages)
+# instead of overwriting GOWORK with a minimal 2-module file.
 GOWORK_FILE=""
-if [[ -n "$SHIREI_MODULE" && -f "$SHIREI_MODULE/go.mod" && "$MODULE_ROOT" != "$SHIREI_MODULE" ]]; then
+EXISTING_GOWORK="$(cd "$MODULE_ROOT" && go env GOWORK 2>/dev/null || true)"
+if [[ -n "$EXISTING_GOWORK" && "$EXISTING_GOWORK" != "off" && -f "$EXISTING_GOWORK" ]]; then
+	ACTIVE_MOD_DIRS="$(cd "$MODULE_ROOT" && go list -m -f '{{.Dir}}' 2>/dev/null || true)"
+	NEED_SYNTH_WORK=0
+	if ! printf '%s\n' "$ACTIVE_MOD_DIRS" | grep -Fxq "$MODULE_ROOT"; then
+		NEED_SYNTH_WORK=1
+	fi
+	if [[ -n "$SHIREI_MODULE" && -f "$SHIREI_MODULE/go.mod" ]] && ! printf '%s\n' "$ACTIVE_MOD_DIRS" | grep -Fxq "$SHIREI_MODULE"; then
+		NEED_SYNTH_WORK=1
+	fi
+	if [[ "$NEED_SYNTH_WORK" -eq 0 ]]; then
+		export GOWORK="$EXISTING_GOWORK"
+		log "preserving existing go.work $EXISTING_GOWORK"
+	else
+		mkdir -p "$BUILD_DIR"
+		GOWORK_FILE="$BUILD_DIR/ios-run.go.work"
+		GO_LINE_W="$(awk '/^go /{print $2; exit}' "$EXISTING_GOWORK" 2>/dev/null || true)"
+		GO_LINE_A=""
+		if [[ -n "$SHIREI_MODULE" && -f "$SHIREI_MODULE/go.mod" ]]; then
+			GO_LINE_A="$(awk '/^go /{print $2; exit}' "$SHIREI_MODULE/go.mod" 2>/dev/null || true)"
+		fi
+		GO_LINE_B="$(awk '/^go /{print $2; exit}' "$MODULE_ROOT/go.mod" 2>/dev/null || true)"
+		GO_VER="1.24"
+		for v in "$GO_LINE_W" "$GO_LINE_A" "$GO_LINE_B"; do
+			if [[ -n "$v" ]]; then
+				GO_VER="$(printf '%s\n%s\n' "$GO_VER" "$v" | sort -V | tail -1)"
+			fi
+		done
+		printf 'go %s\n' "$GO_VER" >"$GOWORK_FILE"
+		while IFS= read -r mod_dir; do
+			if [[ -n "$mod_dir" && -f "$mod_dir/go.mod" ]]; then
+				GOWORK="$GOWORK_FILE" go work use "$mod_dir"
+			fi
+		done <<<"$ACTIVE_MOD_DIRS"
+		GOWORK="$GOWORK_FILE" go work use "$MODULE_ROOT"
+		if [[ -n "$SHIREI_MODULE" && -f "$SHIREI_MODULE/go.mod" ]]; then
+			GOWORK="$GOWORK_FILE" go work use "$SHIREI_MODULE"
+		fi
+		export GOWORK="$GOWORK_FILE"
+		log "extended $EXISTING_GOWORK into $GOWORK_FILE"
+	fi
+elif [[ -n "$SHIREI_MODULE" && -f "$SHIREI_MODULE/go.mod" && "$MODULE_ROOT" != "$SHIREI_MODULE" ]]; then
 	mkdir -p "$BUILD_DIR"
 	GOWORK_FILE="$BUILD_DIR/ios-run.go.work"
 	# go.work's "go" line must be >= every use'd module's go version.

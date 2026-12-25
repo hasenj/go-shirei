@@ -58,11 +58,11 @@ func HotView() {
 
 func hotToolbar() {
 	Container(Attrs(Row, Expand, CrossMid, Gap(8), Pad2(7, 10), UseSurface(SurfaceToolbar)), func() {
-		Icon(TypChartLine, FontSize(14), TextColorVec(metricColor(38)))
+		Icon(IcoChartLine, FontSize(14), TextColorVec(metricColor(38)))
 		Label("Hot Processes", FontSize(13), FontWeight(WeightSemibold))
 		Filler(1)
 		NextAccessName("btn_full_list")
-		if Button(SymArrowLeft, "Full List") {
+		if Button(IcoArrowLeft, "Full List") {
 			appData.hotMode = false
 			clearHotSelection()
 			wakeSampler()
@@ -147,19 +147,19 @@ func hotSelectionPanel() {
 				FontSize(10), TextColorVec(CurrentColorScheme.List.Muted))
 		})
 		NextAccessName("hot_details")
-		if Button(SymExternal, "Open details") {
+		if Button(IcoExternalLink, "Open details") {
 			openHotDetails()
 		}
 		if appData.hotKillArmed {
 			NextAccessName("hot_end_confirm")
 			NextButtonType(ButtonDestructive)
-			if Button(SymDelete, "Confirm end") {
+			if Button(IcoTrash2, "Confirm end") {
 				endHotSelected()
 			}
 		} else {
 			NextAccessName("hot_end")
 			NextButtonType(ButtonDestructive)
-			if Button(SymDelete, "End process…") {
+			if Button(IcoTrash2, "End process…") {
 				appData.hotKillArmed = true
 			}
 		}
@@ -177,7 +177,7 @@ func hotDeselectButton() {
 		if st.Hovered || st.Active {
 			ModAttrs(BackgroundVec(CurrentColorScheme.List.Hovered.Background))
 		}
-		Icon(SymCancel, FontSize(10), TextColorVec(CurrentColorScheme.List.Muted))
+		Icon(IcoX, FontSize(10), TextColorVec(CurrentColorScheme.List.Muted))
 		if st.Clicked {
 			clearHotSelection()
 		}
@@ -210,14 +210,14 @@ func endHotSelected() {
 	appData.hotKillArmed = false
 	if err := Kill(p.PID); err != nil {
 		ToastExt(ToastAttrs{
-			Icon:       SymFail,
+			Icon:       IcoCircleX,
 			Title:      "Kill failed",
 			Body:       err.Error(),
 			Background: ToastBackgroundDanger,
 		})
 		return
 	}
-	Toast(SymPass, "Kill sent", fmt.Sprintf("pid %d", p.PID))
+	Toast(IcoCircleCheck, "Kill sent", fmt.Sprintf("pid %d", p.PID))
 }
 
 func hotMetricValue(kind int, text string, width f32, hue f32) {
@@ -254,7 +254,7 @@ func hotMetricIcon(kind int, hue f32) {
 				BackgroundVec(CurrentColorScheme.Surfaces.Panel.Background)), func() {})
 		case metricPower:
 			Container(Attrs(FixSize(16, 16), Center), func() {
-				Icon(TypFlash, FontSize(13), TextColorVec(color))
+				Icon(IcoZap, FontSize(13), TextColorVec(color))
 			})
 		}
 	})

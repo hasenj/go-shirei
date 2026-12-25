@@ -228,9 +228,7 @@ func imeProcessKey(kc xproto.Keycode, state uint16, down bool) bool {
 	if !currentWindow.ime.focused {
 		imeFocusIn()
 	}
-	keyval := uint32(keysymAt(kc, keysymLevel(state)))
-	// On Shift, keyval for letters is often still lowercase from level 0; IBus
-	// wants the actual keyval. Prefer level matching modifiers.
+	keyval := uint32(resolveKeysym(kc, state))
 	if keyval == 0 {
 		keyval = uint32(keysymAt(kc, 0))
 	}
@@ -250,11 +248,10 @@ func imeProcessKey(kc xproto.Keycode, state uint16, down bool) bool {
 	return handled
 }
 
-func keysymLevel(state uint16) int {
-	if state&x11Shift != 0 {
-		return 1
+func imeInvalidateCursor(w *windowState) {
+	if w != nil {
+		w.ime.haveCursor = false
 	}
-	return 0
 }
 
 func imeSignalLoop(conn *dbus.Conn, window *windowState) {

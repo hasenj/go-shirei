@@ -109,6 +109,10 @@ var (
 // this frame's deltas. Called from RunFrameFn under the frame mutex when the
 // cache is enabled.
 func updateGlyphCache(surfaces []Surface, runs []GlyphRun) (added, evicted []GlyphKey) {
+	return updateGlyphCacheWithOffscreen(surfaces, runs, nil, nil)
+}
+
+func updateGlyphCacheWithOffscreen(surfaces []Surface, runs []GlyphRun, offscreenData []*GlyphRunData, offscreenKeys []GlyphKey) (added, evicted []GlyphKey) {
 	res.glyphUpdate++
 	update := res.glyphUpdate
 	res.glyphsAddedBuf = res.glyphsAddedBuf[:0]
@@ -129,6 +133,29 @@ func updateGlyphCache(surfaces []Surface, runs []GlyphRun) (added, evicted []Gly
 		res.glyphMap[key] = res.glyphList.PushFront(e)
 		res.glyphBytes += glyphBMBytes(bm)
 		res.glyphsAddedBuf = append(res.glyphsAddedBuf, key)
+	}
+
+	// Pre-warm glyphs from clipped off-screen pre-mounted subtrees when cache
+	// headroom permits, before touching visible surfaces so visible glyphs sit
+	// ahead of off-screen glyphs at the front of the LRU list.
+	budget := ui.Host.GlyphCacheBudgetBytes
+	if budget > 0 {
+		for _, gd := range offscreenData {
+			if gd == nil || res.glyphBytes >= budget {
+				break
+			}
+			for _, dep := range gd.dependencies {
+				if key, ok := glyphKeyAt(dep.font, dep.glyph, dep.em); ok {
+					touch(key)
+				}
+			}
+		}
+		for _, key := range offscreenKeys {
+			if res.glyphBytes >= budget {
+				break
+			}
+			touch(key)
+		}
 	}
 
 	for i := range surfaces {

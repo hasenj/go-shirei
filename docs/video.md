@@ -62,7 +62,7 @@ func RootView() {
 		Container(Attrs(Float(0, 0), FixSize(box[0], box[1]), Pad(14), ClickThrough), func() {
 			Container(Attrs(Grow(1), ClickThrough), func() {})
 			Container(Attrs(Row, CrossMid, Gap(8), Pad2(8, 12), Background(220, 12, 6, 0.68), Corners(10), NoClickThrough), func() {
-				if Button(SymPlay, "Play / Pause") {
+				if Button(IcoPlay, "Play / Pause") {
 					if player.Playing() {
 						player.Pause()
 					} else {

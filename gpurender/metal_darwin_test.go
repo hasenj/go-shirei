@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"fmt"
 	"image"
+	"image/color"
+	"math"
 	"runtime"
 	"testing"
 	"unsafe"
@@ -536,4 +538,191 @@ func testPixels(s unsafe.Pointer, w, h int) []byte {
 		copy(pixels[y*w*4:(y+1)*w*4], unsafe.Slice((*byte)(unsafe.Pointer(base+uintptr(y)*stride)), w*4))
 	}
 	return pixels
+}
+
+// TestMetalBatch5BParity compares live Metal rendering pixel-by-pixel against
+// SoftRenderer across every Batch 5B primitive: angled linear & radial gradients,
+// per-side/dashed/dotted rounded borders, colored outer & inset shadows, 9-slice,
+// rounded ImageFitCover, and HiDPI VectorCanvas.
+func TestMetalBatch5BParity(t *testing.T) {
+	if err := Init(); err != nil {
+		t.Skipf("Metal init: %v", err)
+	}
+	const w, h = 160, 120
+
+	// Synthetic 30x30 9-slice asset (6px red corners, green edges, blue center).
+	sliceRGBA := image.NewRGBA(image.Rect(0, 0, 30, 30))
+	for y := 0; y < 30; y++ {
+		for x := 0; x < 30; x++ {
+			inX := x >= 6 && x < 24
+			inY := y >= 6 && y < 24
+			switch {
+			case !inX && !inY:
+				sliceRGBA.SetRGBA(x, y, color.RGBA{255, 0, 0, 255})
+			case inX && inY:
+				sliceRGBA.SetRGBA(x, y, color.RGBA{0, 0, 255, 255})
+			default:
+				sliceRGBA.SetRGBA(x, y, color.RGBA{0, 255, 0, 255})
+			}
+		}
+	}
+	sliceId := shirei.UseImage("metal-parity-9slice", sliceRGBA)
+	defer shirei.ReleaseImage("metal-parity-9slice")
+
+	scenes := []struct {
+		name      string
+		maxDiff   int // max allowed channel delta
+		maxBadPct float64
+		build     func()
+	}{
+		{
+			name:      "Angled45LinearRounded",
+			maxDiff:   3,
+			maxBadPct: 0.5,
+			build: func() {
+				shirei.Element(shirei.Attrs(shirei.NoAnimate, shirei.FixSize(140, 80), shirei.Float(10, 20),
+					shirei.Corners(14), shirei.Background(200, 90, 30, 1), shirei.Grad(-160, 0, 40, 0),
+					shirei.GradAngle(math.Pi/4)))
+			},
+		},
+		{
+			name:      "RadialOffsetRounded",
+			maxDiff:   3,
+			maxBadPct: 0.5,
+			build: func() {
+				shirei.Element(shirei.Attrs(shirei.NoAnimate, shirei.FixSize(120, 90), shirei.Float(20, 15),
+					shirei.Corners(16), shirei.Background(40, 100, 60, 1), shirei.Grad(180, -20, -30, 0),
+					shirei.RadialGradAt(0.3, 0.35)))
+			},
+		},
+		{
+			name:      "PerSideRoundedSolidBorder",
+			maxDiff:   3,
+			maxBadPct: 0.5,
+			build: func() {
+				shirei.Element(shirei.Attrs(shirei.NoAnimate, shirei.FixSize(120, 80), shirei.Float(20, 20),
+					shirei.Corners(14), shirei.Background(0, 0, 95, 1),
+					shirei.BorderWidth4(6, 2, 0, 4), shirei.BorderColor(220, 90, 45, 0.8)))
+			},
+		},
+		{
+			name:      "RoundedDashedBorder",
+			maxDiff:   4,
+			maxBadPct: 1.0,
+			build: func() {
+				shirei.Element(shirei.Attrs(shirei.NoAnimate, shirei.FixSize(120, 80), shirei.Float(20, 20),
+					shirei.Corners(16), shirei.BorderWidth(3), shirei.DashedBorder,
+					shirei.BorderColor(0, 90, 45, 1)))
+			},
+		},
+		{
+			name:      "RoundedDottedBorder",
+			maxDiff:   3,
+			maxBadPct: 0.5,
+			build: func() {
+				shirei.Element(shirei.Attrs(shirei.NoAnimate, shirei.FixSize(120, 80), shirei.Float(20, 20),
+					shirei.Corners(16), shirei.BorderWidth(4), shirei.DottedBorder,
+					shirei.BorderColor(130, 80, 35, 1)))
+			},
+		},
+		{
+			name:      "ColoredOuterAndInsetShadows",
+			maxDiff:   3,
+			maxBadPct: 0.5,
+			build: func() {
+				shirei.Element(shirei.Attrs(shirei.NoAnimate, shirei.FixSize(50, 50), shirei.Float(15, 30),
+					shirei.Corners(8), shirei.Background(0, 0, 100, 1),
+					shirei.ShadowBlur(6), shirei.ShadowOffset(0, 3), shirei.ShadowColor(0, 100, 50, 0.7)))
+				shirei.Element(shirei.Attrs(shirei.NoAnimate, shirei.FixSize(55, 55), shirei.Float(90, 30),
+					shirei.Corners(12), shirei.Background(0, 0, 100, 1),
+					shirei.InsetShadow(5), shirei.ShadowOffset(0, 3), shirei.ShadowColor(230, 100, 50, 0.7)))
+			},
+		},
+		{
+			name:      "NineSliceAndRoundedImage",
+			maxDiff:   4,
+			maxBadPct: 2.0,
+			build: func() {
+				shirei.Container(shirei.Attrs(shirei.NoAnimate, shirei.FixSize(120, 80), shirei.Float(20, 20),
+					shirei.Corners(10), shirei.BackgroundImage(sliceId), shirei.Image9SliceInsets(6, 6, 6, 6)), nil)
+			},
+		},
+		{
+			name:      "VectorCanvasParity",
+			maxDiff:   3,
+			maxBadPct: 0.5,
+			build: func() {
+				shirei.DrawCanvas("metal-parity-vec", shirei.Vec2{120, 90}, func(c *shirei.VectorCanvas) {
+					c.FillRoundRect(10, 10, 100, 70, 12, shirei.Vec4{200, 70, 85, 1})
+					c.StrokeCircle(60, 45, 22, 5, shirei.Vec4{340, 85, 45, 0.85})
+				})
+			},
+		},
+	}
+
+	host := shirei.GetHost()
+	oldSize, oldScale, oldHeadless := host.WindowSize, host.WindowScale, host.HeadlessRender
+	defer func() {
+		host.WindowSize, host.WindowScale, host.HeadlessRender = oldSize, oldScale, oldHeadless
+	}()
+	host.WindowSize = shirei.Vec2{w, h}
+	host.WindowScale = 1
+	host.HeadlessRender = true
+
+	surf := testSurface(w, h)
+	if surf == nil {
+		t.Fatal("test IOSurface is nil")
+	}
+	defer testRelease(surf)
+	defer Forget(surf)
+
+	var sw shirei.SoftRenderer
+	for _, sc := range scenes {
+		t.Run(sc.name, func(t *testing.T) {
+			out := shirei.RunFrameFn(func() {
+				shirei.Container(shirei.Attrs(shirei.NoAnimate, shirei.FixSize(w, h), shirei.Background(0, 0, 100, 1)), sc.build)
+			})
+			if err := Render(surf, w, h, 1, out.Surfaces, out.GlyphRuns, out.GlyphsAdded, out.GlyphsEvicted, true); err != nil {
+				t.Fatal(err)
+			}
+			fb := sw.Render(out.Surfaces, out.GlyphRuns, w, h, 1)
+			gpuPix := testPixels(surf, w, h)
+			swPix := fb.Pix
+
+			bad := 0
+			worstDelta := 0
+			worstX, worstY := 0, 0
+			for y := 0; y < h; y++ {
+				for x := 0; x < w; x++ {
+					off := (y*w + x) * 4
+					swOff := y*fb.Stride + x*4
+					pxMax := 0
+					for c := 0; c < 4; c++ {
+						d := int(gpuPix[off+c]) - int(swPix[swOff+c])
+						if d < 0 {
+							d = -d
+						}
+						if d > pxMax {
+							pxMax = d
+						}
+					}
+					if pxMax > sc.maxDiff {
+						bad++
+						if pxMax > worstDelta {
+							worstDelta = pxMax
+							worstX, worstY = x, y
+						}
+					}
+				}
+			}
+			badPct := 100.0 * float64(bad) / float64(w*h)
+			if badPct > sc.maxBadPct {
+				off := (worstY*w + worstX) * 4
+				swOff := worstY*fb.Stride + worstX*4
+				t.Fatalf("%s: %.2f%% pixels (%d/%d) exceeded diff %d (max allowed %.2f%%); worst at (%d,%d) delta=%d gpu=%v sw=%v",
+					sc.name, badPct, bad, w*h, sc.maxDiff, sc.maxBadPct, worstX, worstY, worstDelta,
+					gpuPix[off:off+4], swPix[swOff:swOff+4])
+			}
+		})
+	}
 }

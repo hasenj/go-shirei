@@ -257,7 +257,7 @@ func RootView() {
 						if IsHovered() {
 							hudHoverNow = true
 						}
-						if flatIconButton(SymFolder, "Open video") {
+						if flatIconButton(IcoFolder, "Open video") {
 							openFileDialog()
 						}
 						Container(Attrs(Gap(2), MaxWidth(textMaxW), Clip), func() {
@@ -299,9 +299,9 @@ func RootView() {
 						}
 						Element(Attrs(Expand, FixHeight(1), Background(0, 0, 100, 0.12)))
 						Container(Attrs(Row, CrossMid, Gap(barGap), Expand, Pad2(8, 12)), func() {
-							icon, label := SymPlay, "Play"
+							icon, label := IcoPlay, "Play"
 							if player.Playing() {
-								icon, label = SymPause, "Pause"
+								icon, label = IcoPause, "Pause"
 							}
 							if flatIconButton(icon, label) {
 								if player.Playing() {
@@ -320,9 +320,9 @@ func RootView() {
 							Container(Attrs(Row, CrossMid, MainAlign(AlignEnd), MinWidth(78)), func() {
 								Label(fmt.Sprintf("%s / %s", shortDuration(pos), shortDuration(dur)), FontSize(12), TextColor(0, 0, 88, 0.92))
 							})
-							icon, label = SymVolHigh, "Mute"
+							icon, label = IcoVolume2, "Mute"
 							if player.Muted() {
-								icon, label = SymVolMute, "Unmute"
+								icon, label = IcoVolumeX, "Unmute"
 							}
 							if flatIconButton(icon, label) {
 								player.SetMuted(!player.Muted())
@@ -398,7 +398,7 @@ func emptyStateView() {
 		shortcut = "⌘O"
 	}
 	Container(Attrs(CrossMid, Gap(14), Pad(24), NoAnimate), func() {
-		Icon(SymPlay, FontSize(36), TextColor(0, 0, 100, 0.25))
+		Icon(IcoPlay, FontSize(36), TextColor(0, 0, 100, 0.25))
 		if loadingPath != "" {
 			Label("Opening "+filepath.Base(loadingPath)+"…", FontSize(14), TextColor(0, 0, 82, 0.9))
 		} else {
@@ -407,7 +407,7 @@ func emptyStateView() {
 		if openErr != nil {
 			Label(openErr.Error(), FontSize(12), TextColor(20, 70, 65, 1))
 		}
-		if flatTextButton(SymFolder, "Open Video…") {
+		if flatTextButton(IcoFolder, "Open Video…") {
 			openFileDialog()
 		}
 		if GetHost().HardwareKeyboard && runtime.GOOS != "android" && runtime.GOOS != "ios" {

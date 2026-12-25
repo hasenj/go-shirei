@@ -161,7 +161,7 @@ func sendCircle(disabled bool) bool {
 		if st.FocusVisible && !disabled {
 			ModAttrs(BorderColorVec(scheme.FocusRing))
 		}
-		Icon(TypArrowUp, FontSize(18), TextColorVec(paint.Text))
+		Icon(IcoArrowUp, FontSize(18), TextColorVec(paint.Text))
 	})
 	return clicked
 }

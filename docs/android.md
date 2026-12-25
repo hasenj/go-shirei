@@ -390,8 +390,9 @@ clang, producing one `.so` that contains your app, Shirei, and the Go
 runtime. The APK wraps that library with an `android.app.NativeActivity`
 subclass — the one Java class in the system, embedded in `shirei_mobilerun` and
 compiled at build time — which exists to host the soft keyboard's
-`InputConnection` and the clipboard. Rendering locks the `ANativeWindow`
-buffer and rasterizes into it directly; there is no GL/Vulkan layer. The
-manifest, resource table, alignment, and signature are produced with
+`InputConnection` and the clipboard. Rendering composites via OpenGL ES
+(`gpurender`) onto an EGL surface backed by `ANativeWindow`, with automatic
+fallback to direct `ANativeWindow` software rasterization when `SHIREI_GPU=0`
+or EGL initialization fails. The manifest, resource table, alignment, and signature are produced with
 `aapt2`, `zipalign`, and `apksigner` straight from the build-tools — which
 is why Gradle never enters the picture.

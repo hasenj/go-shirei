@@ -46,13 +46,21 @@ func RootView() {
 		})
 		Container(Attrs(Expand, Gap(10)), func() {
 			Label("Buttons", FontWeight(WeightSemibold))
-			Container(Attrs(Row, CrossMid, Gap(12)), func() {
+			Container(Attrs(Row, Wrap, CrossMid, Gap(10)), func() {
 				NextAccessName("sample_button")
-				if Button(SymRefresh, "Refresh") {
+				if Button(IcoRefreshCw, "Refresh") {
 					sampleClicks++
 				}
 				NextButtonType(ButtonPrimary)
 				if Button(NoIcon, "Apply") {
+					sampleClicks++
+				}
+				NextButtonType(ButtonSubtle)
+				if Button(IcoCopy, "Duplicate") {
+					sampleClicks++
+				}
+				NextButtonType(ButtonGhost)
+				if Button(IcoInfo, "Inspect") {
 					sampleClicks++
 				}
 				NextButtonType(ButtonDestructive)
@@ -62,7 +70,7 @@ func RootView() {
 				NextButtonDisabled(true)
 				Button(NoIcon, "Unavailable")
 			})
-			Label(fmt.Sprintf("%d button presses", sampleClicks), FontSize(11), TextColorVec(CurrentColorScheme.List.Muted))
+			Label(fmt.Sprintf("%d button presses", sampleClicks), FontSize(11), MutedText)
 		})
 		Container(Attrs(Expand, Gap(10)), func() {
 			Label("Checkboxes", FontWeight(WeightSemibold))
@@ -94,14 +102,14 @@ func RootView() {
 		})
 		Container(Attrs(Expand, Gap(10)), func() {
 			Label("Together in a toolbar", FontWeight(WeightSemibold))
-			Container(Attrs(Expand, UseSurface(SurfacePanel), Pad(14), Gap(16), Corners(4), BorderWidth(1)), func() {
+			Container(Attrs(Expand, UseSurface(SurfacePanel), Pad(14), Gap(16), Corners(8), BorderWidth(1)), func() {
 				Container(Attrs(Row, CrossMid, Gap(16)), func() {
 					SegmentedControl(&sampleLayout, func() {
 						SegmentedCell("List", "List")
 						SegmentedCell("Grid", "Grid")
 					})
 					CheckBox(&sampleOn, "Details")
-					if Button(SymRefresh, "Refresh") {
+					if Button(IcoRefreshCw, "Refresh") {
 						sampleClicks++
 					}
 					NextButtonType(ButtonPrimary)
@@ -116,7 +124,7 @@ func RootView() {
 				})
 			})
 		})
-		Label("Tab moves focus. Space presses controls. Arrow keys adjust sliders and segments.", FontSize(11), TextColorVec(CurrentColorScheme.List.Muted))
+		Label("Tab moves focus. Space presses controls. Arrow keys adjust sliders and segments.", FontSize(11), MutedText)
 	})
 }
 

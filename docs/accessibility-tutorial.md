@@ -12,14 +12,17 @@ these records and actions into the platform accessibility APIs.
 
 ## Start with the widget's existing support
 
-Stock buttons, checkboxes, switches, and sliders supply their roles, state, and
-actions. Their `Styled` variants retain that support when you customize paint.
-Visible button and checkbox text supplies a spoken label. Add an explicit label
-for icon-only buttons and controls whose purpose appears outside the widget:
+Stock buttons, checkboxes, switches, sliders, links (`Link`), dropdowns
+(`Select`), numeric spin boxes (`SpinBox`), tables (`Table`), and tree views
+(`TreeView`) supply their semantic roles, state (including `Selected` via
+`NextAccessSelected`), and actions. Their `Styled` variants retain that support
+when you customize paint. Visible button and checkbox text supplies a spoken
+label. Add an explicit label for icon-only buttons and controls whose purpose
+appears outside the widget:
 
 ```go
 NextAccessLabel("Refresh")
-Button(SymRefresh, "")
+Button(IcoRefreshCw, "")
 
 NextAccessLabel("Volume")
 Slider(&volume, SliderAttrs{Min: 0, Max: 100, Step: 10})
@@ -130,9 +133,11 @@ the spoken label or the control's identity. `ContainerWithKey` supplies identity
 within its parent. Use stable item keys for controls in lists that can reorder,
 so native accessibility objects continue to refer to the same item.
 
-`NextAccessDescription` can add helpful context. Set metadata on every build,
-including false state values, so the completed frame describes the current
-control. Shirei derives bounds, focus, and hierarchy from its container tree.
+`NextAccessDescription` can add helpful context, and `NextAccessSelected`
+reports selection state for custom list rows or tree items. Set metadata on
+every build, including false state values, so the completed frame describes the
+current control. Shirei derives bounds, focus, and hierarchy from its container
+tree.
 
 ## Reuse actions, or implement them explicitly
 
@@ -200,12 +205,13 @@ describes the native clients and manual form checks.
 
 ## Platform scope
 
-Basic controls have native bridges on macOS, Linux Wayland, and 64-bit Windows.
-Native Windows screen-reader acceptance is pending. Consult the
-[platform support details](accessibility.md#scope-and-testing) when validating
-your application.
+Stock controls — including buttons, toggles, sliders, links, comboboxes,
+spinboxes, tables/rows, and trees/treeitems — have native bridges on macOS,
+Linux Wayland, and 64-bit Windows. Native Windows screen-reader acceptance is
+pending. Consult the [platform support details](accessibility.md#scope-and-testing)
+when validating your application.
 
 Text-field metadata does not supply native accessible text editing, caret or
-selection queries. Those interfaces, advanced list/table navigation, and X11
-accessibility require additional framework support. Custom metadata alone does
-not fill these gaps.
+selection queries. Those interfaces and X11, mobile, and web accessibility
+require additional framework support. Custom metadata alone does not fill these
+gaps.

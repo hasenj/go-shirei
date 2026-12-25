@@ -136,7 +136,7 @@ func ensureDeleteStamp() {
 		const n = 64
 		flat := RenderToImage(n, n, func() {
 			Container(Attrs(Viewport, Center, Background(0, 0, 100, 1)), func() {
-				Icon(TypTrash, FontSize(56), TextColor(0, 0, 0, 1))
+				Icon(IcoTrash2, FontSize(56), TextColor(0, 0, 0, 1))
 			})
 		})
 		const rad = -20 * math.Pi / 180

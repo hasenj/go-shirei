@@ -176,3 +176,205 @@ func TestWantsKeyboardEarnsKeep(t *testing.T) {
 		t.Fatal("pass start must clear a stale ui.Host.WantsKeyboard")
 	}
 }
+
+// TestMouseButtonIsolationAndCaptureSlots verifies that primary helpers ignore
+// secondary clicks, FocusOnClick ignores secondary clicks, alternating buttons
+// reset ClickCount, and simultaneous primary + secondary PressActionButton
+// captures stay isolated in their own active slots.
+func TestMouseButtonIsolationAndCaptureSlots(t *testing.T) {
+	ResetInputSession()
+	defer ResetInputSession()
+	ui.Host.WindowSize = Vec2{300, 200}
+
+	var boxId ContainerId
+	var primClicked, secClicked, primPressed, secPressed, secDbl bool
+	var primActive, secActive, hasFocus bool
+	var clickCount int
+
+	view := func() {
+		boxId = Container(Attrs(FixSize(120, 60), Focusable), func() {
+			FocusOnClick()
+			primClicked = IsClicked()
+			secClicked = IsSecondaryClicked()
+			secDbl = IsDoubleClickedButton(MouseSecondary)
+			primPressed = PressAction()
+			secPressed = PressActionButton(MouseSecondary)
+			primActive = IsActive()
+			secActive = IsActiveButton(MouseSecondary)
+			hasFocus = HasFocus()
+			clickCount = ui.Host.FrameInput.ClickCount
+		})
+	}
+	RunFrameFn(view)
+
+	// Right-click down: must NOT fire primary click/press or take focus.
+	ui.Host.Input.MousePoint = Vec2{30, 30}
+	ui.Host.Input.MouseButton = MouseSecondary
+	ui.Host.FrameInput.Mouse = MouseClick
+	RunFrameFn(view)
+	if primClicked || primPressed || primActive || hasFocus {
+		t.Fatalf("secondary click leaked to primary/focus: primClicked=%v primPressed=%v primActive=%v hasFocus=%v",
+			primClicked, primPressed, primActive, hasFocus)
+	}
+	if !secClicked || !secActive || clickCount != 1 {
+		t.Fatalf("secondary click state: secClicked=%v secActive=%v clickCount=%d", secClicked, secActive, clickCount)
+	}
+	if !HasSecondaryTargetAt(Vec2{30, 30}) {
+		t.Fatal("container with secondary click helpers should report HasSecondaryTargetAt=true")
+	}
+	if HasSecondaryTargetAt(Vec2{250, 150}) {
+		t.Fatal("untargeted background should report HasSecondaryTargetAt=false")
+	}
+
+	// Right-click release completes secondary press.
+	ui.Host.Input.MouseButton = MouseSecondary
+	ui.Host.FrameInput.Mouse = MouseRelease
+	RunFrameFn(view)
+	if !secPressed || secActive || primPressed {
+		t.Fatalf("secondary release: secPressed=%v secActive=%v primPressed=%v", secPressed, secActive, primPressed)
+	}
+
+	// Second right-click at same spot continues secondary click streak (ClickCount=2).
+	ui.Host.Input.MouseButton = MouseSecondary
+	ui.Host.FrameInput.Mouse = MouseClick | MouseRelease
+	RunFrameFn(view)
+	if !secDbl || clickCount != 2 {
+		t.Fatalf("second secondary click: secDbl=%v clickCount=%d, want true, 2", secDbl, clickCount)
+	}
+
+	// Primary click immediately after at same spot must reset ClickCount to 1 (different button).
+	ui.Host.Input.MouseButton = MousePrimary
+	ui.Host.FrameInput.Mouse = MouseClick
+	RunFrameFn(view)
+	if clickCount != 1 || !primClicked || !primActive || !hasFocus {
+		t.Fatalf("primary click after secondary: clickCount=%d primClicked=%v primActive=%v hasFocus=%v",
+			clickCount, primClicked, primActive, hasFocus)
+	}
+	if !IdHasFocus(boxId) {
+		t.Fatal("primary FocusOnClick should focus box")
+	}
+
+	// While primary drag is held active, a secondary click+release must NOT disturb primary capture!
+	ui.Host.Input.MouseButton = MouseSecondary
+	ui.Host.FrameInput.Mouse = MouseClick | MouseRelease
+	RunFrameFn(view)
+	if !primActive || primPressed {
+		t.Fatalf("secondary click disturbed primary capture: primActive=%v primPressed=%v", primActive, primPressed)
+	}
+	if !secPressed || secActive {
+		t.Fatalf("secondary click during primary hold: secPressed=%v secActive=%v", secPressed, secActive)
+	}
+
+	// Finally releasing primary completes the primary press.
+	ui.Host.Input.MouseButton = MousePrimary
+	ui.Host.FrameInput.Mouse = MouseRelease
+	RunFrameFn(view)
+	if !primPressed || primActive {
+		t.Fatalf("primary release after interleaved secondary: primPressed=%v primActive=%v", primPressed, primActive)
+	}
+}
+
+// TestRequestNextFrameAfterZeroSpinAndCancel verifies that RequestNextFrameAfter
+// schedules a single delayed wakeup without spinning, cancels cleanly if a later
+// frame stops asking, and sets FrameRequested when the timer elapses.
+func TestRequestNextFrameAfterZeroSpinAndCancel(t *testing.T) {
+	ResetInputSession()
+	defer ResetInputSession()
+	ui.Host.WindowSize = Vec2{200, 100}
+
+	wantDelay := 25 * time.Millisecond
+	view := func() {
+		if wantDelay > 0 {
+			RequestNextFrameAfter(wantDelay)
+		}
+	}
+
+	// Settle initial empty surface hash.
+	RunFrameFn(func() {})
+	RunFrameFn(func() {})
+
+	// Arm a delayed wake: must report NextFrameRequested=false and NextFrameDelay>0.
+	out := RunFrameFn(view)
+	if out.NextFrameRequested {
+		t.Fatal("delayed wake must not spin NextFrameRequested=true")
+	}
+	if out.NextFrameDelay != 25*time.Millisecond {
+		t.Fatalf("NextFrameDelay = %v, want 25ms", out.NextFrameDelay)
+	}
+	if FrameRequested() {
+		t.Fatal("FrameRequested should still be false immediately after scheduling")
+	}
+
+	// Cancel by running a frame that stops requesting; waiting past 25ms must NOT wake.
+	wantDelay = 0
+	out = RunFrameFn(view)
+	if out.NextFrameDelay != 0 {
+		t.Fatalf("canceled NextFrameDelay = %v, want 0", out.NextFrameDelay)
+	}
+	time.Sleep(45 * time.Millisecond)
+	if FrameRequested() {
+		t.Fatal("canceled timer must not set FrameRequested")
+	}
+
+	// Re-arm and allow timer to fire.
+	wantDelay = 20 * time.Millisecond
+	out = RunFrameFn(view)
+	if out.NextFrameRequested || out.NextFrameDelay != 20*time.Millisecond {
+		t.Fatalf("re-arm: NextFrameRequested=%v NextFrameDelay=%v", out.NextFrameRequested, out.NextFrameDelay)
+	}
+	deadline := time.Now().Add(250 * time.Millisecond)
+	for !FrameRequested() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !FrameRequested() {
+		t.Fatal("RequestNextFrameAfter timer did not wake FrameRequested")
+	}
+}
+
+// TestHasSecondaryTargetAtPopups verifies that dismissable popups (Modal/Popup)
+// suppress browser native context menus everywhere while ClickThrough overlays
+// (like tooltips) do not.
+func TestHasSecondaryTargetAtPopups(t *testing.T) {
+	ResetInputSession()
+	defer ResetInputSession()
+	ui.Host.WindowSize = Vec2{300, 200}
+
+	showModal := false
+	showClickThrough := false
+	view := func() {
+		Container(Attrs(FixSize(300, 200)), func() {
+			Container(Attrs(FixSize(80, 40), SecondaryTarget), func() {})
+		})
+		if showModal {
+			Modal(120, func() { showModal = false }, func() {})
+		}
+		if showClickThrough {
+			Popup(func() {
+				Container(Attrs(Float(10, 10), FixSize(60, 20), ClickThrough), func() {})
+			})
+		}
+	}
+
+	RunFrameFn(view)
+	if !HasSecondaryTargetAt(Vec2{20, 20}) {
+		t.Fatal("SecondaryTarget container should match")
+	}
+	if HasSecondaryTargetAt(Vec2{200, 150}) {
+		t.Fatal("plain background should not match")
+	}
+
+	// ClickThrough popup must not make background a secondary target.
+	showClickThrough = true
+	RunFrameFn(view)
+	if HasSecondaryTargetAt(Vec2{200, 150}) {
+		t.Fatal("ClickThrough popup should not suppress contextmenu on background")
+	}
+	showClickThrough = false
+
+	// Modal (dismissable popup) suppresses contextmenu everywhere while open.
+	showModal = true
+	RunFrameFn(view)
+	if !HasSecondaryTargetAt(Vec2{200, 150}) {
+		t.Fatal("open Modal should report HasSecondaryTargetAt=true everywhere")
+	}
+}

@@ -41,9 +41,10 @@ type windowState struct {
 	lastProducedW      float32
 	lastProducedH      float32
 	haveFrame          bool
-	pendingText        string
-	pendingPaste       string
-	hasPendingPaste    bool
+	pendingText         string
+	pendingPaste        string
+	hasPendingPaste     bool
+	pendingDroppedFiles []string
 	frameHash          uint64
 	softRenderer       shirei.SoftRenderer
 
@@ -51,6 +52,11 @@ type windowState struct {
 	gView         objc.ID
 	gContentLayer objc.ID
 	gWantsFrame   bool
+	lastCursor       shirei.CursorShape
+	mouseInside      bool
+	mouseOffscreen   bool
+	pendingMousePark bool
+	mouseDownMask    uint8
 
 	markedStr              string
 	markedSel              nsRange

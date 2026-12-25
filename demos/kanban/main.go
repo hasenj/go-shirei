@@ -318,7 +318,7 @@ func appView() {
 								}
 							})
 						} else {
-							if Button(SymPlus, "Add Ticket") {
+							if Button(IcoPlus, "Add Ticket") {
 								adding.Adding = true
 							}
 						}

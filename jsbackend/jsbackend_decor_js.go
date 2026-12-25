@@ -104,7 +104,7 @@ func drawTitlebar() {
 
 func closeButton() bool {
 	clicked := false
-	Container(Attrs(Row, Center, FixSize(26, 26), Corners(5)), func() {
+	Container(Attrs(Row, Center, FixSize(26, 26), Corners(5), Cursor(CursorPointer)), func() {
 		if IsHovered() {
 			ModAttrs(Background(5, 70, 62, 1))
 		}

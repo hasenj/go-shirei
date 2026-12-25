@@ -58,15 +58,28 @@ func (context *Context) ComposeTableNewFromLocale(locale string, flags uint32) (
 //
 // It returns A new compose state, or nil on failure.
 func ComposeStateNew(table *ComposeTable, flags uint32) (ret *ComposeState) {
-	if xkb_compose_state_new == nil {
+	if table == nil || table.ct == 0 || xkb_compose_state_new == nil {
 		return nil
 	}
 	cs := xkb_compose_state_new(table.ct, flags)
+	if cs == 0 {
+		return nil
+	}
 	ret = &ComposeState{
 		cs: cs,
 	}
 	runtime.SetFinalizer(ret, composeStateUnref)
 	return
+}
+
+// Reset resets the compose state back to ComposeNothing. Returns false if the
+// underlying libxkbcommon lacks xkb_compose_state_reset.
+func (state *ComposeState) Reset() bool {
+	if state == nil || state.cs == 0 || xkb_compose_state_reset == nil {
+		return false
+	}
+	xkb_compose_state_reset(state.cs)
+	return true
 }
 
 // ComposeTableUnref Releases a reference on a compose table, and possibly free it.
@@ -97,6 +110,9 @@ func composeStateUnref(state *ComposeState) {
 //
 // See ComposeStatus
 func (state *ComposeState) GetStatus() ComposeStatus {
+	if state == nil || state.cs == 0 || xkb_compose_state_get_status == nil {
+		return ComposeNothing
+	}
 	return ComposeStatus(xkb_compose_state_get_status(state.cs))
 }
 
@@ -108,6 +124,9 @@ func (state *ComposeState) GetStatus() ComposeStatus {
 // It returns The result keysym.  If the sequence is not complete, or does
 // not specify a result keysym, returns KeyNoSymbol.
 func (state *ComposeState) GetOneSym() uint32 {
+	if state == nil || state.cs == 0 || xkb_compose_state_get_one_sym == nil {
+		return 0
+	}
 	return uint32(uint(xkb_compose_state_get_one_sym(state.cs)))
 }
 
@@ -150,6 +169,9 @@ func (state *ComposeState) GetOneSym() uint32 {
 // It returns Whether the keysym was ignored.  This is useful, for example,
 // if you want to keep a record of the sequence matched thus far.
 func (state *ComposeState) Feed(keysym uint32) ComposeFeedResult {
+	if state == nil || state.cs == 0 || xkb_compose_state_feed == nil {
+		return ComposeFeedIgnored
+	}
 	return ComposeFeedResult(xkb_compose_state_feed(state.cs, uint(keysym)))
 }
 
@@ -360,6 +382,9 @@ func (state *State) KeyGetUtf32(keysym uint32) uint32 {
 //	If the sequence is not complete, or does not have a viable result
 //	string, sets `buffer` to the empty string.
 func (state *ComposeState) GetUtf8() (buffer []byte) {
+	if state == nil || state.cs == 0 || xkb_compose_state_get_utf8 == nil {
+		return nil
+	}
 	var l = uint64(xkb_compose_state_get_utf8(state.cs, nil, (0)))
 	if l == 0 {
 		return

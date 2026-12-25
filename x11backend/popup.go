@@ -172,6 +172,12 @@ func updatePopupWindows() {
 }
 
 func dispatchEvent(ev xgb.Event) {
+	if e, ok := ev.(xproto.PropertyNotifyEvent); ok {
+		if screen != nil && e.Window == screen.Root && e.Atom == xproto.AtomResourceManager {
+			applyLiveDPI(detectScale())
+		}
+		return
+	}
 	var id xproto.Window
 	switch e := ev.(type) {
 	case xproto.ExposeEvent:
@@ -182,6 +188,10 @@ func dispatchEvent(ev xgb.Event) {
 		id = e.Window
 	case xproto.ClientMessageEvent:
 		id = e.Window
+	case xproto.EnterNotifyEvent:
+		id = e.Event
+	case xproto.LeaveNotifyEvent:
+		id = e.Event
 	case xproto.MotionNotifyEvent:
 		id = e.Event
 	case xproto.ButtonPressEvent:

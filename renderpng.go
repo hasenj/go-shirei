@@ -22,20 +22,34 @@ func ResetInputSession() {
 	ui.Host.Input.MousePoint = Vec2{-1 << 20, -1 << 20}
 
 	g.Reset(&ui.Host.FrameInput)
+	ui.touchSlots = [MaxTouches]touchTrackSlot{}
 	ui.Host.CaretPos = Vec2{}
 	ui.Host.CaretHeight = 0
 	ui.Host.CompositionPos = Vec2{}
 	ui.Host.WantsKeyboard = false
 	ui.touchingList = ui.touchingList[:0]
 
-	ui.active = nil
+	ui.active = [3]*identNode{}
+	ui.activeContainer = [3]*_Container{}
+	ui.cursorOverride = CursorDefault
+	ui.hasCursorOverride = false
+	ui.hasActivePopup = false
 	ui.focused = nil
 	ui.prevFocused = nil
 	ui.nextFocused = nil
 	ui.focusVisible = false
+	clear(ui.focusTrapStack)
+	ui.focusTrapStack = ui.focusTrapStack[:0]
+	ui.pendingReveals = ui.pendingReveals[:0]
 	ui.lastClickTime = time.Time{}
 	g.Reset(&ui.lastClickPoint)
+	ui.lastClickButton = MousePrimary
 	ui.clickStreak = 0
+	ui.pendingWakeDelay = 0
+	cancelWakeTimer(ui)
+	for _, fn := range sessionResets {
+		fn()
+	}
 }
 
 // HeadlessRender (Host.HeadlessRender) is true only while RenderToImage is

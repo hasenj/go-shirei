@@ -121,3 +121,40 @@ func TestAndroidPermissionXMLSkipsInternet(t *testing.T) {
 		t.Fatalf("INTERNET should be skipped (host baseline): %s", xml)
 	}
 }
+
+func TestCollectCapabilitiesFromSubpackageDir(t *testing.T) {
+	t.Setenv("GOWORK", "off")
+	modDir := t.TempDir()
+	subDir := filepath.Join(modDir, "app")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modDir, "go.mod"), []byte("module example.com/captest\n\ngo 1.21\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modDir, capabilitiesFileName), []byte("camera\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subDir, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subDir, capabilitiesFileName), []byte("orientation-portrait\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	caps, err := collectCapabilities(subDir, nil)
+	if err != nil {
+		t.Fatalf("collectCapabilities(%s) failed: %v", subDir, err)
+	}
+	if caps.Orientation != "portrait" {
+		t.Fatalf("expected Orientation=portrait from subpackage shirei.capabilities, got %+v", caps)
+	}
+	foundCam := false
+	for _, tok := range caps.Tokens {
+		if tok == "camera" {
+			foundCam = true
+		}
+	}
+	if !foundCam {
+		t.Fatalf("expected module-root camera capability to be unioned, got %+v", caps)
+	}
+}

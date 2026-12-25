@@ -164,10 +164,10 @@ func startBackgroundExport() {
 				}
 				state.LastExportSummary = fmt.Sprintf("Exported %d photos (%s → %s, saved %s%s) to %s",
 					res.Exported, FormatBytes(res.OrigBytes), FormatBytes(res.OutBytes), FormatBytes(saved), gpsNote, res.OutDir)
-				Toast(TypTick, "Export Complete",
+				Toast(IcoCheck, "Export Complete",
 					fmt.Sprintf("%d photos saved to %s (%s saved%s)", res.Exported, filepath.Base(res.OutDir), FormatBytes(saved), gpsNote))
 			} else if res.FirstErr != "" {
-				Toast(TypWarning, "Export Failed", res.FirstErr)
+				Toast(IcoTriangleAlert, "Export Failed", res.FirstErr)
 			}
 		})
 	}()

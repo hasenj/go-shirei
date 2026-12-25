@@ -28,7 +28,8 @@ type windowState struct {
 	winExactPosition bool
 	frameFn          shirei.FrameFn
 
-	hwnd syscall.Handle
+	hwnd       syscall.Handle
+	lastCursor shirei.CursorShape
 
 	// DIB present surface: top-down 32bpp BGRA selected into a memory DC.
 	// SoftRenderer writes dibBuf; presentDC sends it to the window.
@@ -53,8 +54,14 @@ type windowState struct {
 	presentW          int
 	presentH          int
 
-	pendingHi   uint16 // pending UTF-16 high surrogate from WM_CHAR
-	pendingText string // committed text to deliver on the next frame
+	pendingHi           uint16   // pending UTF-16 high surrogate from WM_CHAR
+	pendingText         string   // committed text to deliver on the next frame
+	pendingDroppedFiles []string // OS file drop paths to deliver on the next frame
+
+	trackingMouse    bool
+	mouseOffscreen   bool
+	pendingMousePark bool
+	mouseDownMask    uint8
 
 	layeredDC, layeredBM, layeredOldBM uintptr
 	layeredPixels                      []byte

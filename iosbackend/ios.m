@@ -51,6 +51,8 @@ static CGFloat gLayoutH = 0;
 // 1 portrait, 2 landscape. Read by ShireiRootVC; written by ios_syncOrientation.
 static int gPreferredOrientation = 0;
 static int gAppliedOrientation = -1; // force first apply
+static int gAppliedBackdropKey = -1;
+static int gDarkContentStatusBar = 0;
 
 // Physical keyboard (GCKeyboard), not soft IME. Updated on connect/disconnect.
 static BOOL gHardwareKeyboard = NO;
@@ -128,6 +130,12 @@ enum {
 @implementation ShireiRootVC
 - (BOOL)prefersStatusBarHidden {
 	return NO;
+}
+- (UIStatusBarStyle)preferredStatusBarStyle {
+	if (@available(iOS 13.0, *)) {
+		return gDarkContentStatusBar ? UIStatusBarStyleDarkContent : UIStatusBarStyleLightContent;
+	}
+	return gDarkContentStatusBar ? UIStatusBarStyleDefault : UIStatusBarStyleLightContent;
 }
 
 // Defer system edge gestures so touches on chrome near the screen edge reach
@@ -497,7 +505,7 @@ static void ios_layoutContentView(void) {
 	// Each UITouch object identity is stable for the contact lifetime (osKey).
 	for (UITouch *t in touches) {
 		CGPoint p = [t locationInView:self];
-		shireiTouch(p.x, p.y, phase, (uintptr_t)(__bridge void *)t);
+		shireiTouch(p.x, p.y, t.timestamp, phase, (uintptr_t)(__bridge void *)t);
 	}
 	if (touches.count > 0) {
 		[self noteInput];
@@ -1077,6 +1085,34 @@ void ios_attach(void) {
 	           name:UIKeyboardDidChangeFrameNotification
 	         object:nil];
 
+	// Pause CADisplayLink while backgrounded so wake timers never render or touch
+	// Metal drawables in the background, and wake a frame immediately on resume.
+	[nc addObserverForName:UIApplicationDidEnterBackgroundNotification
+	                object:nil
+	                 queue:[NSOperationQueue mainQueue]
+	            usingBlock:^(NSNotification *note) {
+		            (void)note;
+		            if (gLink) {
+			            gLink.paused = YES;
+		            }
+	            }];
+	void (^onForeground)(NSNotification *) = ^(NSNotification *note) {
+		(void)note;
+		if (gLink) {
+			gLink.paused = NO;
+		}
+		gWantsFrame = YES;
+		gLastInputTime = CFAbsoluteTimeGetCurrent();
+	};
+	[nc addObserverForName:UIApplicationWillEnterForegroundNotification
+	                object:nil
+	                 queue:[NSOperationQueue mainQueue]
+	            usingBlock:onForeground];
+	[nc addObserverForName:UIApplicationDidBecomeActiveNotification
+	                object:nil
+	                 queue:[NSOperationQueue mainQueue]
+	            usingBlock:onForeground];
+
 	// UIApplicationMain never returns to Go; flush AddExitCleanup on terminate.
 	[nc addObserverForName:UIApplicationWillTerminateNotification
 	                object:nil
@@ -1112,11 +1148,47 @@ void ios_attach(void) {
 	gLastInputTime = CFAbsoluteTimeGetCurrent();
 	gWantsFrame = YES;
 	gLink = [CADisplayLink displayLinkWithTarget:gView selector:@selector(shireiTick:)];
+	if (@available(iOS 15.0, *)) {
+		gLink.preferredFrameRateRange = CAFrameRateRangeMake(60, 120, 120);
+	}
 	[gLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
 }
 
 void ios_setWantsFrame(int v) {
 	gWantsFrame = v ? YES : NO;
+}
+
+void ios_syncWindowBackdrop(double r, double g, double b, int darkContentStatusBar) {
+	if (!gWindow) {
+		return;
+	}
+	int ri = (int)(fmin(1.0, fmax(0.0, r)) * 255.0 + 0.5);
+	int gi = (int)(fmin(1.0, fmax(0.0, g)) * 255.0 + 0.5);
+	int bi = (int)(fmin(1.0, fmax(0.0, b)) * 255.0 + 0.5);
+	int darkBit = darkContentStatusBar ? 1 : 0;
+	int key = (darkBit << 24) | (ri << 16) | (gi << 8) | bi;
+	if (key == gAppliedBackdropKey) {
+		return;
+	}
+	gAppliedBackdropKey = key;
+	BOOL statusChanged = (gDarkContentStatusBar != darkBit);
+	gDarkContentStatusBar = darkBit;
+
+	UIColor *col = [UIColor colorWithRed:(CGFloat)ri / 255.0
+	                               green:(CGFloat)gi / 255.0
+	                                blue:(CGFloat)bi / 255.0
+	                               alpha:1.0];
+	gWindow.backgroundColor = col;
+	UIViewController *vc = gWindow.rootViewController;
+	if (vc && vc.isViewLoaded) {
+		vc.view.backgroundColor = col;
+	}
+	if (gView) {
+		gView.backgroundColor = col;
+	}
+	if (statusChanged && vc) {
+		[vc setNeedsStatusBarAppearanceUpdate];
+	}
 }
 
 void ios_syncKeyboard(int wants) {

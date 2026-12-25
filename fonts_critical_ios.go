@@ -12,6 +12,7 @@ func criticalFontPaths() []string {
 		"/System/Library/Fonts/Core/Times.ttc",
 		"/System/Library/Fonts/Core/Courier.ttc",
 		"/System/Library/Fonts/LanguageSupport/PingFang.ttc",
+		"/System/Library/Fonts/LanguageSupport/Hiragino Sans.ttc",
 		"/System/Library/Fonts/Core/Hiragino Sans GB.ttc",
 	}
 }

@@ -301,7 +301,7 @@ func NewScanForm(showCancel bool) {
 		if ButtonExt("Start scanning", ButtonAttrs{
 			Disabled: appData.newScanPath == "",
 			Type:     ButtonPrimary,
-			Icon:     TypFolderOpen,
+			Icon:     IcoFolderOpen,
 		}, DefaultButtonLook()) {
 			beginScan(appData.newScanPath)
 		}

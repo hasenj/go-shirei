@@ -325,7 +325,7 @@ func itemBaseStyle(item *DisplayItem, th Theme) TextStyleAttrs {
 	return TextStyle(mods...)
 }
 
-func itemTextSpans(spans []ItemSpan, links []LinkSpan, th Theme) []TextSpan {
+func itemTextSpans(spans []ItemSpan, links []docLinkSpan, th Theme) []TextSpan {
 	var out []TextSpan
 	for _, sp := range spans {
 		var mods []TextStyleFn

@@ -130,7 +130,7 @@ func layerCard() {
 		Container(Attrs(Gap(12), Pad(20), MinWidth(280), Background(0, 0, 100, 1), Corners(10), BoxShadow(16)), func() {
 			Label("Main content", FontSize(14), FontWeight(WeightBold))
 
-			if Button(SymMenu, "Open panel") {
+			if Button(IcoMenu, "Open panel") {
 				showPanel = !showPanel
 			}
 			panelBtnId = GetLastId()

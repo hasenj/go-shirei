@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"image"
 	"image/draw"
-	_ "image/gif"
+	"image/gif"
 	_ "image/jpeg"
 	_ "image/png"
 	"os"
+	"sort"
 	"sync"
+	"time"
 
 	_ "golang.org/x/image/webp"
 )
@@ -460,6 +462,20 @@ func releaseExternalFrame(data *ImageData) {
 	data.External.Release()
 }
 
+// ImageFrame is one composited frame of an animated image (such as a GIF).
+type ImageFrame struct {
+	RGBA      *image.RGBA
+	Delay     time.Duration
+	EndOffset time.Duration // cumulative end timestamp within TotalDuration
+}
+
+// AnimatedFrames holds decoded multi-frame animation data attached to an ImageData.
+type AnimatedFrames struct {
+	Frames        []ImageFrame
+	TotalDuration time.Duration
+	LoopCount     int // 0 = loop forever, -1 = once, N > 0 = N+1 passes (image/gif convention)
+}
+
 type ImageData struct {
 	image.Config
 	image.RGBA
@@ -476,6 +492,16 @@ type ImageData struct {
 	// registry. Renderers that support its Kind sample it directly instead of
 	// uploading RGBA. The frame's handle is owned by the registry.
 	External *ExternalFrame
+
+	// Anim, when non-nil, holds all composited frames of an animated GIF.
+	// Frame 0 also populates RGBA so static consumers work seamlessly.
+	Anim *AnimatedFrames
+
+	// vectorHash and vectorAssetKey tag rasterized VectorCanvas bitmaps
+	// (DrawCanvas / DrawSharedCanvas) so steady frames and sibling instances
+	// sharing an assetKey skip re-rasterization while catching content updates.
+	vectorHash     uint64
+	vectorAssetKey string
 }
 
 // imageGenerationCounter mints process-unique, monotonically increasing values for
@@ -495,6 +521,122 @@ func LoadImageConfig(fpath string) image.Config {
 	cfg, _, _ = image.DecodeConfig(f)
 	_setFileCacheContent(fpath, key, cfg)
 	return cfg
+}
+
+func isGIFBytes(data []byte) bool {
+	return len(data) >= 6 &&
+		data[0] == 'G' && data[1] == 'I' && data[2] == 'F' &&
+		data[3] == '8' && (data[4] == '7' || data[4] == '9') && data[5] == 'a'
+}
+
+// DecodeGIF decodes a single-frame or animated GIF from bytes, compositing all
+// frames according to each frame's disposal method (None, Background, Previous).
+func DecodeGIF(data []byte) (*ImageData, error) {
+	g, err := gif.DecodeAll(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	if len(g.Image) == 0 {
+		return &ImageData{}, nil
+	}
+	w, h := g.Config.Width, g.Config.Height
+	if w <= 0 || h <= 0 {
+		b := g.Image[0].Bounds()
+		w, h = b.Max.X, b.Max.Y
+	}
+	if w <= 0 || h <= 0 {
+		return &ImageData{}, nil
+	}
+
+	canvasRect := image.Rect(0, 0, w, h)
+	canvas := image.NewRGBA(canvasRect)
+	var prevSnap []byte
+	frames := make([]ImageFrame, len(g.Image))
+	var total time.Duration
+
+	for i, pal := range g.Image {
+		disposal := byte(gif.DisposalNone)
+		if i < len(g.Disposal) {
+			disposal = g.Disposal[i]
+		}
+		if disposal == gif.DisposalPrevious {
+			if len(prevSnap) != len(canvas.Pix) {
+				prevSnap = make([]byte, len(canvas.Pix))
+			}
+			copy(prevSnap, canvas.Pix)
+		}
+
+		fb := pal.Bounds()
+		draw.Draw(canvas, fb, pal, fb.Min, draw.Over)
+
+		frameImg := image.NewRGBA(canvasRect)
+		copy(frameImg.Pix, canvas.Pix)
+
+		d := 0
+		if i < len(g.Delay) {
+			d = g.Delay[i]
+		}
+		if d < 2 {
+			d = 10 // 100ms browser standard floor for 0/10ms GIF delays
+		}
+		dur := time.Duration(d) * 10 * time.Millisecond
+		total += dur
+		frames[i] = ImageFrame{
+			RGBA:      frameImg,
+			Delay:     dur,
+			EndOffset: total,
+		}
+
+		switch disposal {
+		case gif.DisposalBackground:
+			clearRect := fb.Intersect(canvasRect)
+			for y := clearRect.Min.Y; y < clearRect.Max.Y; y++ {
+				off := canvas.PixOffset(clearRect.Min.X, y)
+				clear(canvas.Pix[off : off+clearRect.Dx()*4])
+			}
+		case gif.DisposalPrevious:
+			copy(canvas.Pix, prevSnap)
+		}
+	}
+
+	out := &ImageData{
+		Config: image.Config{
+			ColorModel: frames[0].RGBA.ColorModel(),
+			Width:      w,
+			Height:     h,
+		},
+		RGBA:       *frames[0].RGBA,
+		Generation: nextImageGeneration(),
+	}
+	if len(frames) > 1 {
+		out.Anim = &AnimatedFrames{
+			Frames:        frames,
+			TotalDuration: total,
+			LoopCount:     g.LoopCount,
+		}
+	}
+	return out, nil
+}
+
+// LoadGIF loads and caches a GIF file (static or animated) through the shared
+// image registry. Equivalent to LoadImage for GIF files.
+func LoadGIF(fpath string) *ImageData {
+	return LoadImage(fpath)
+}
+
+// UseGIF decodes and registers an in-memory GIF under key and returns its ImageId.
+func UseGIF(key string, data []byte) ImageId {
+	if len(data) == 0 {
+		return 0
+	}
+	decoded, err := DecodeGIF(data)
+	if err != nil || decoded == nil || len(decoded.RGBA.Pix) == 0 {
+		return 0
+	}
+	id, old := putImage(key, decoded)
+	releaseExternalFrame(old)
+	touchImage(id)
+	return id
 }
 
 func LoadImage(fpath string) *ImageData {
@@ -527,28 +669,44 @@ func LoadImage(fpath string) *ImageData {
 
 	// read just the header
 	img.Config, _, _ = image.DecodeConfig(bytes.NewReader(content))
+	isGIF := isGIFBytes(content)
 
 	const threshold = 500 * 1024
 	if len(content) < threshold {
 		// small enough size; load immediately
-		decoded, _, _ := image.Decode(bytes.NewReader(content))
-		rgba := imageToRGBA(decoded)
-		if rgba != nil {
-			img.RGBA = *rgba
-			img.Generation = nextImageGeneration()
+		if isGIF {
+			if decoded, err := DecodeGIF(content); err == nil && decoded != nil && len(decoded.RGBA.Pix) > 0 {
+				*img = *decoded
+			}
+		} else {
+			decoded, _, _ := image.Decode(bytes.NewReader(content))
+			rgba := imageToRGBA(decoded)
+			if rgba != nil {
+				img.RGBA = *rgba
+				img.Generation = nextImageGeneration()
+			}
 		}
 	} else {
 		// defer loading to background
 		cfg := img.Config
 		go func() {
-			decoded, _, _ := image.Decode(bytes.NewReader(content))
-			rgba := imageToRGBA(decoded)
-			if rgba != nil {
-				updated := &ImageData{
-					Config:     cfg,
-					RGBA:       *rgba,
-					Generation: nextImageGeneration(),
+			var updated *ImageData
+			if isGIF {
+				if decoded, err := DecodeGIF(content); err == nil && decoded != nil && len(decoded.RGBA.Pix) > 0 {
+					updated = decoded
 				}
+			} else {
+				decoded, _, _ := image.Decode(bytes.NewReader(content))
+				rgba := imageToRGBA(decoded)
+				if rgba != nil {
+					updated = &ImageData{
+						Config:     cfg,
+						RGBA:       *rgba,
+						Generation: nextImageGeneration(),
+					}
+				}
+			}
+			if updated != nil {
 				Post(func() {
 					// Entry may have been reclaimed while we decoded; only
 					// swap in pixels if this placeholder is still registered.
@@ -689,6 +847,117 @@ func UseExternalImage(key string, frame ExternalFrame) ImageId {
 	return id
 }
 
+type gifFrameKey struct {
+	baseId ImageId
+	gen    uint64
+	frame  int
+}
+
+type gifPlayState struct {
+	startTime time.Time
+	pausedAt  time.Time
+	baseId    ImageId
+	gen       uint64
+}
+
+func resolveAnimatedFrame(baseId ImageId, img *ImageData, paused, reset bool) ImageId {
+	if img == nil || img.Anim == nil || len(img.Anim.Frames) <= 1 {
+		return baseId
+	}
+	anim := img.Anim
+	if anim.TotalDuration <= 0 {
+		return baseId
+	}
+	touchImage(baseId)
+	st := Use[gifPlayState]("gif-play")
+	now := FrameTime()
+	if reset || st.baseId != baseId || st.gen != img.Generation || st.startTime.IsZero() {
+		st.baseId = baseId
+		st.gen = img.Generation
+		st.startTime = now
+		st.pausedAt = time.Time{}
+	}
+	if paused {
+		if st.pausedAt.IsZero() {
+			st.pausedAt = now
+		}
+		now = st.pausedAt
+	} else if !st.pausedAt.IsZero() {
+		st.startTime = st.startTime.Add(now.Sub(st.pausedAt))
+		st.pausedAt = time.Time{}
+	}
+
+	elapsed := now.Sub(st.startTime)
+	if elapsed < 0 {
+		elapsed = 0
+	}
+
+	var idx int
+	var pos time.Duration
+	finished := false
+	if anim.LoopCount == 0 {
+		pos = elapsed % anim.TotalDuration
+	} else {
+		passes := 1
+		if anim.LoopCount > 0 {
+			passes = anim.LoopCount + 1
+		}
+		maxDur := anim.TotalDuration * time.Duration(passes)
+		if elapsed >= maxDur {
+			idx = len(anim.Frames) - 1
+			finished = true
+		} else {
+			pos = elapsed % anim.TotalDuration
+		}
+	}
+
+	if !finished {
+		idx = sort.Search(len(anim.Frames), func(i int) bool {
+			return pos < anim.Frames[i].EndOffset
+		})
+		if idx >= len(anim.Frames) {
+			idx = len(anim.Frames) - 1
+		}
+		if !paused {
+			remaining := anim.Frames[idx].EndOffset - pos
+			if remaining > 0 {
+				RequestNextFrameAfter(remaining)
+			}
+		}
+	}
+
+	if idx == 0 {
+		return baseId
+	}
+	frame := anim.Frames[idx]
+	fkey := gifFrameKey{baseId: baseId, gen: img.Generation, frame: idx}
+	return getOrPutImage(fkey, func() *ImageData {
+		return &ImageData{
+			Config:     img.Config,
+			RGBA:       *frame.RGBA,
+			Generation: nextImageGeneration(),
+		}
+	})
+}
+
+// ImageAttrs configures scaling, alignment, UV crop, and 9-slice insets for
+// ImageViewExt, ImageExt, and AnimatedImage.
+type ImageAttrs struct {
+	Fit        ImageFit
+	AlignX     Alignment // AlignUnset / AlignMiddle -> 0.5; AlignStart -> 0; AlignEnd -> 1
+	AlignY     Alignment
+	UV         Rect // normalized [0..1] crop (zero = full)
+	Slice      Vec4 // 9-slice insets (top, right, bottom, left) in source px
+	SliceScale f32  // source px per logical pt (0 -> 1)
+}
+
+// AnimatedImageAttrs extends ImageAttrs with playback controls for animated GIFs.
+type AnimatedImageAttrs struct {
+	ImageAttrs
+	Paused bool
+	Reset  bool
+}
+
 // ImageView displays a registered image, scaled down (never up) to fit
 // within maxSize. The zero ImageId renders nothing. Touches the id so a
 // view that still uses a held handle is not reclaimed mid-session; prefer
@@ -705,7 +974,7 @@ func ImageView(id ImageId, maxSize Vec2) {
 	size := Vec2{f32(img.Config.Width), f32(img.Config.Height)}
 	size = RestrictedSize(size, maxSize)
 	Container(AttrSet{MaxSize: size, MinSize: size, Clip: true, Animations: 0}, func() {
-		ui.current.imageId = id
+		ui.current.imageId = resolveAnimatedFrame(id, img, false, false)
 	})
 }
 
@@ -717,13 +986,84 @@ func ImageViewAt(id ImageId, size Vec2) {
 	if id == 0 || size[0] < 1 || size[1] < 1 {
 		return
 	}
-	if LookupImage(id) == nil {
+	img := LookupImage(id)
+	if img == nil {
 		return
 	}
 	touchImage(id)
 	Container(AttrSet{MaxSize: size, MinSize: size, Clip: true, Animations: 0}, func() {
-		ui.current.imageId = id
+		ui.current.imageId = resolveAnimatedFrame(id, img, false, false)
 	})
+}
+
+// ImageViewExt draws a registered image in a box of size with explicit ImageAttrs
+// (ImageFit, alignment, UV crop, or 9-slice insets). Automatically plays animated GIFs.
+func ImageViewExt(id ImageId, size Vec2, attrs ImageAttrs) {
+	AnimatedImage(id, size, AnimatedImageAttrs{ImageAttrs: attrs})
+}
+
+// AnimatedImage draws a registered static or animated image in a box of size
+// with explicit ImageAttrs and optional pause/reset controls.
+func AnimatedImage(id ImageId, size Vec2, attrs AnimatedImageAttrs) {
+	if id == 0 {
+		return
+	}
+	img := LookupImage(id)
+	if img == nil {
+		return
+	}
+	touchImage(id)
+	if size[0] <= 0 || size[1] <= 0 {
+		nat := Vec2{f32(img.Config.Width), f32(img.Config.Height)}
+		if size[0] <= 0 {
+			size[0] = nat[0]
+		}
+		if size[1] <= 0 {
+			size[1] = nat[1]
+		}
+	}
+	if size[0] < 1 || size[1] < 1 {
+		return
+	}
+	cAttrs := AttrSet{
+		MaxSize:         size,
+		MinSize:         size,
+		Clip:            true,
+		Animations:      0,
+		ImageFit:        attrs.Fit,
+		ImageAlign:      Vec2{imageAlignOffset(attrs.AlignX), imageAlignOffset(attrs.AlignY)},
+		ImageUV:         attrs.UV,
+		ImageSlice:      attrs.Slice,
+		ImageSliceScale: attrs.SliceScale,
+	}
+	Container(cAttrs, func() {
+		activeId := resolveAnimatedFrame(id, img, attrs.Paused, attrs.Reset)
+		if attrs.Fit == ImageFitAuto && attrs.Slice == (Vec4{}) && attrs.UV == (Rect{}) {
+			ui.current.imageId = activeId
+		} else {
+			ui.current.Image = activeId
+		}
+	})
+}
+
+// ImageExt loads fpath and displays it in a box of size with explicit ImageAttrs.
+func ImageExt(fpath string, size Vec2, attrs ImageAttrs) {
+	img := LoadImage(fpath)
+	if img == nil {
+		return
+	}
+	ImageViewExt(GetImageId(fpath), size, attrs)
+}
+
+// Image9Slice draws a registered image using 9-slice insets (top, right, bottom,
+// left in source pixels) into a box of size.
+func Image9Slice(id ImageId, size Vec2, insets Vec4) {
+	ImageViewExt(id, size, ImageAttrs{Slice: insets})
+}
+
+// Image9SliceFile loads fpath and draws it using 9-slice insets into a box of size.
+func Image9SliceFile(fpath string, size Vec2, insets Vec4) {
+	ImageExt(fpath, size, ImageAttrs{Slice: insets})
 }
 
 func GetImageId(fpath string) ImageId {
@@ -738,10 +1078,11 @@ func Image(fpath string, maxSize Vec2) {
 		// missing image: skip for now (could draw a placeholder later)
 		return
 	}
+	id := GetImageId(fpath)
 	size := Vec2{f32(img.Config.Width), f32(img.Config.Height)}
 	size = RestrictedSize(size, maxSize)
 	Container(AttrSet{MaxSize: size, MinSize: size, Clip: true}, func() {
-		ui.current.imageId = GetImageId(fpath)
+		ui.current.imageId = resolveAnimatedFrame(id, img, false, false)
 	})
 }
 

@@ -26,11 +26,13 @@ type ActivityResultFunc func(env unsafe.Pointer, resultCode int, intent unsafe.P
 type PermissionResultFunc func(grantResults []int)
 
 var (
-	hostMu       sync.Mutex
-	actHandlers  = map[int]ActivityResultFunc{}
-	permHandlers = map[int]PermissionResultFunc{}
-	lifeHandlers = map[int]func(paused bool){}
-	nextLifeID   int
+	hostMu         sync.Mutex
+	actHandlers    = map[int]ActivityResultFunc{}
+	permHandlers   = map[int]PermissionResultFunc{}
+	lifeHandlers   = map[int]func(paused bool){}
+	nextLifeID     int
+	configHandlers = map[int]func(){}
+	nextConfigID   int
 )
 
 // OnLifecycle registers fn to be notified when the Android activity pauses
@@ -61,6 +63,37 @@ func notifyLifecycle(paused bool) {
 	hostMu.Unlock()
 	for _, fn := range fns {
 		fn(paused)
+	}
+}
+
+// OnConfigChanged registers fn to be notified on APP_CMD_CONFIG_CHANGED
+// (after native_app_glue reloads app->config from the asset manager).
+// Call the returned function to unregister.
+func OnConfigChanged(fn func()) func() {
+	if fn == nil {
+		return func() {}
+	}
+	hostMu.Lock()
+	nextConfigID++
+	id := nextConfigID
+	configHandlers[id] = fn
+	hostMu.Unlock()
+	return func() {
+		hostMu.Lock()
+		delete(configHandlers, id)
+		hostMu.Unlock()
+	}
+}
+
+func notifyConfigChanged() {
+	hostMu.Lock()
+	fns := make([]func(), 0, len(configHandlers))
+	for _, fn := range configHandlers {
+		fns = append(fns, fn)
+	}
+	hostMu.Unlock()
+	for _, fn := range fns {
+		fn()
 	}
 }
 

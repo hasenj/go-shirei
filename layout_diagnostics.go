@@ -13,13 +13,16 @@ var layoutWarnings = os.Getenv("SHIREI_LAYOUT_WARN") == "1"
 // warnCollapsedLayout runs after the final layout pass. Actual and target sizes
 // must both be zero so an opening size animation does not produce a warning.
 func warnCollapsedLayout(c *_Container) {
-	if c.parent != nil && c.ExtrinsicSize && c.Clip {
+	if c.parent != nil && (c.isExtrinsic(0) || c.isExtrinsic(1)) && c.Clip {
 		parent := c.parent
 		// Skip descendants of collapsed or fully clipped parents. Their missing
 		// space comes from an ancestor, and offscreen content may be intentional.
 		if parent.ScreenRect.Size[0] > 0 && parent.ScreenRect.Size[1] > 0 {
 			available := Vec2Sub(parent.node.layoutSize, PadSize(parent.Padding))
 			for axis, name := range []string{"width", "height"} {
+				if !c.isExtrinsic(axis) {
+					continue
+				}
 				bit := uint8(1 << axis)
 				if c.node.layoutWarned&bit != 0 || c.resolvedSize[axis] > 0 || c.node.layoutSize[axis] > 0 || c.ContentSize[axis] <= 0 || available[axis] <= 0 {
 					continue

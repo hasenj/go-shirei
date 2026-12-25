@@ -12,7 +12,9 @@ custom control geometry and interaction, continue with the
 
 - [A complete application](#a-complete-application)
 - [Color schemes and mode selection](#color-schemes)
-- [Surfaces and inherited text](#container-surfaces-and-inherited-text)
+- [Surfaces, dividers, and text hierarchy](#container-surfaces-and-inherited-text)
+- [Semantic tones and badges](#semantic-tones-and-badges)
+- [Widget geometry presets](#widget-geometry-presets)
 - [Customizing a scheme](#customize-a-scheme)
 - [Button properties](#button-properties)
 - [Explicit widget styles](#explicit-widget-styles)
@@ -100,18 +102,33 @@ thread before building the UI:
 CurrentColorScheme = WarmColorScheme()
 ```
 
-The four presets return independent, complete values:
+The built-in presets come in matched light and dark pairs and return
+independent, complete values:
 
-| Preset | Surfaces | Primary actions |
-| --- | --- | --- |
-| `LightColorScheme()` | Cool light | Blue |
-| `WarmColorScheme()` | Cream | Green |
-| `DarkColorScheme()` | Cool charcoal | Blue |
-| `WarmDarkColorScheme()` | Warm charcoal | Green |
+| Light preset | Dark preset | Surfaces | Primary actions |
+| --- | --- | --- | --- |
+| `LightColorScheme()` | `DarkColorScheme()` | Cool slate / deep graphite | Cobalt-indigo |
+| `WarmColorScheme()` | `WarmDarkColorScheme()` | Archival paper / warm obsidian | Botanical forest |
+| `NordicColorScheme()` | `NordicDarkColorScheme()` | Arctic frost / polar slate | Fjord cyan-teal |
+| `TerracottaColorScheme()` | `TerracottaDarkColorScheme()` | Warm sand / ember charcoal | Terracotta clay |
+| `VioletColorScheme()` | `VioletDarkColorScheme()` | Crisp zinc / carbon zinc | Iris violet |
 
 Choose a preset by assigning `CurrentColorScheme`; dark mode uses the same
 scheme mechanism as any other palette. Regular buttons, compact buttons, and
 menu triggers share the same semantic styles.
+
+To derive a harmonious custom pair from any neutral hue and brand accent, call
+`LightSchemeFromSeed` and `DarkSchemeFromSeed` with a `SchemeSeed`:
+
+```go
+seed := SchemeSeed{
+    NeutralHue: 200,
+    NeutralSat: 16,
+    Accent:     Vec4{186, 74, 38, 1},
+}
+SetLightColorScheme(LightSchemeFromSeed(seed))
+SetDarkColorScheme(DarkSchemeFromSeed(seed))
+```
 
 For light/dark switching, configure the preferred pair and select a mode:
 
@@ -145,7 +162,7 @@ overrides and following system appearance: `go run ./demos/darkmode-probe`.
 ModAttrs(UseSurface(SurfaceCanvas))
 
 Container(Attrs(UseSurface(SurfaceToolbar), Row, Pad(12), Gap(8)), func() {
-    Icon(SymGrid)
+    Icon(IcoLayoutGrid)
     Label("Documents")
     NextButtonType(ButtonPrimary)
     Button(NoIcon, "Save")
@@ -159,15 +176,36 @@ Container(Attrs(UseSurface(SurfacePanel), Pad(16), BorderWidth(1)), func() {
 })
 ```
 
-`CurrentColorScheme.Surfaces` holds `Canvas`, `Panel`, and `Toolbar` values.
-Each `SurfaceColors` value pairs `Background`, `Text`, and `Border` colors.
-This lets a dark toolbar use light text within an otherwise light application.
-Edit these values directly to customize a preset.
+`CurrentColorScheme.Surfaces` holds six semantic container roles:
 
-The helper sets background and border colors and amends the inherited text
+| Role | Typical use |
+| --- | --- |
+| `SurfaceCanvas` | Window root and primary workspace backdrop |
+| `SurfaceSidebar` | Navigation rails, side panes, table headers |
+| `SurfaceToolbar` | Application top bars and action strips |
+| `SurfacePanel` | Content cards, inspector panes, form groups |
+| `SurfaceSubtle` | Recessed chips, pills, inline code, hover wells |
+| `SurfaceElevated` | Popups, dropdown menus, modals, floating docks |
+
+Each `SurfaceColors` value pairs `Background`, `Text`, `MutedText`, `SubtleText`,
+and `Border` colors. Edit these values directly to customize a preset.
+
+`UseSurface` sets background and border colors and amends the inherited text
 color. It leaves fonts, border width, spacing, and layout under caller control.
 Plain nested containers inherit text without acquiring a background. Labels
 and icons use that text style; buttons use their own semantic paint.
+
+For secondary and tertiary labels, pass the `MutedText` and `SubtleText`
+modifiers directly to `Label` or `AmendTextStyle`. For layout splitters,
+`HDivider()` and `VDivider()` paint 1-point hairlines using
+`CurrentColorScheme.Divider`:
+
+```go
+Label("Service Inspector", FontSize(13), FontWeight(WeightBold))
+Label("Configure routing and TLS.", FontSize(11), MutedText)
+HDivider()
+Label("Updated just now", FontSize(11), SubtleText)
+```
 
 Setters compose left to right. Both font amendments below survive, while the
 surface supplies the foreground:
@@ -190,16 +228,65 @@ Apply the helper inside popup or modal bodies to theme those containers.
 Painting the application canvas alone does not recolor controls or popup
 surfaces that specify their own colors.
 
+## Semantic tones and badges
+
+`CurrentColorScheme.Tones` supplies semantic colors for status indicators,
+callout banners, and diff rows across five `ToneRole` values: `ToneNeutral`,
+`ToneAccent`, `ToneSuccess`, `ToneWarning`, and `ToneDanger`. Each `ToneColors`
+entry holds `Solid`, `OnSolid`, `SoftBg`, `SoftBorder`, and `Text`.
+
+`UseTone` applies a tone's soft tinted background, soft border, and readable
+text color to any container, while `Badge` renders a compact status pill:
+
+```go
+Container(Attrs(UseTone(ToneWarning), Row, CrossMid, Expand,
+    Pad2(8, 12), Gap(8), Corners(8), BorderWidth(1)), func() {
+    Icon(IcoTriangleAlert, FontSize(14))
+    Label("Queue latency is elevated in us-east-1.")
+    Filler(1)
+    Badge(NoIcon, "Degraded", ToneWarning)
+})
+
+Label("All changes saved", ToneText(ToneSuccess))
+```
+
+`UseSolidTone` applies the saturated `Solid` fill and contrasting `OnSolid`
+foreground.
+
+## Widget geometry presets
+
+`CurrentWidgetLook` controls shared widget proportions — corner radii, button
+label weight, push depth, input focus halo, and selection-control sizes —
+independently of `ColorScheme`. Select a preset with `SetWidgetLook`:
+
+| Preset | Appearance |
+| --- | --- |
+| `DefaultWidgetLook()` | Crisp modern 6pt corners, flat faces, medium labels |
+| `PillWidgetLook()` | Rounded stadium pills for buttons, inputs, and segments |
+| `TactileWidgetLook()` | Raised button lips with physical press travel |
+| `CompactWidgetLook()` | Tighter radii and smaller controls for dense inspectors |
+
+```go
+SetWidgetLook(PillWidgetLook())
+```
+
+Try the three-pane studio showcase across all palettes and geometry presets:
+
+```sh
+go run ./demos/theme-app
+```
+
 ## Customize a scheme
 
 Each role's `ButtonStyle` has `Normal`, `Hovered`, `Pressed`, and `Disabled`
 paints. Each `ButtonPaint` specifies `Background`, `Gradient`, `Text`, `Border`,
 and `Elevation`. `Gradient` is an HSLA delta from the top to the bottom of the
 face; `Elevation` colors the lip beneath it. Focused enabled controls use the
-scheme's shared `FocusRing` color. `ButtonLook` controls geometry: text size,
-padding scale, and the press/elevation distance. The regular look uses a
-0.5-point bottom lip with a matching press movement; the compact look has no
-lip. Preset button faces use solid fills. Explicit styles can supply gradients.
+scheme's shared `FocusRing` color. `ButtonLook` controls per-button geometry:
+text size, padding scale, and press/elevation distance (`DefaultButtonLook()`
+reads `CurrentWidgetLook.ButtonPushDown`, while `DefaultCtrlButtonLook()` stays
+compact and flat). Preset button faces use solid fills; explicit styles can
+supply gradients.
 
 Customize a preset as ordinary data:
 
@@ -254,7 +341,7 @@ button call:
 ```go
 NextButtonType(ButtonPrimary)
 NextButtonDisabled(!canSave)
-if Button(SymPass, "Save") {
+if Button(IcoCircleCheck, "Save") {
     save()
 }
 Button(NoIcon, "Cancel")
@@ -267,23 +354,30 @@ the last value, including `NextButtonDisabled(false)` and
 button they configure. Unused non-default properties produce a diagnostic and
 reset at the end of the frame pass.
 
-`ButtonPrimary` and `ButtonDestructive` select styles from
-`CurrentColorScheme.Buttons`; ordinary buttons use its `Default` style.
+`ButtonPrimary`, `ButtonSubtle`, `ButtonGhost`, and `ButtonDestructive` select
+styles from `CurrentColorScheme.Buttons`; ordinary buttons use its `Default`
+style. `ButtonSubtle` renders a soft recessed pill, and `ButtonGhost` stays
+borderless and transparent until hovered. When a button has an icon and an
+empty label (`Button(IcoRefreshCw, "")`), horizontal padding matches vertical
+padding for a balanced square action button.
+
 `NextButtonAccent` tints the enabled states of the selected style.
-`NextButtonTextSize` and `NextButtonTextStyle` customize typography;
-`NextButtonAttrs` replaces the entire pending `ButtonAttrs` value.
+`NextButtonTextSize`, `NextButtonTextStyle`, and `NextButtonTextWeight`
+customize typography; `NextButtonAttrs` replaces the entire pending
+`ButtonAttrs` value.
 
 `CtrlButton`, `MenuButton`, and `CtrlMenuButton` consume the same properties.
 Compact geometry and semantic role are independent. A disabled menu trigger
 closes its popup. `CtrlButton`'s explicit `enabled=false` always disables it;
 pass true when using only `NextButtonDisabled` to control its state.
 
-The icon argument supplies content. `ButtonWithAccent` and
-`CtrlButtonWithAccent` give their explicit accent argument precedence.
-`ButtonExt` and `MenuButtonExt` take a complete explicit configuration: they
-clear pending properties and use their supplied struct without merging.
-`MenuItem` and custom controls using `ProcessButtonEvents` do not consume
-`NextButton` properties.
+The icon argument supplies leading content, while `NextButtonTrailingIcon` (or
+`ButtonAttrs.TrailingIcon`) appends a trailing glyph such as `MenuIcon` for
+dropdown triggers. `ButtonWithAccent` and `CtrlButtonWithAccent` give their
+explicit accent argument precedence. `ButtonExt` and `MenuButtonExt` take a
+complete explicit configuration: they clear pending properties and use their
+supplied struct without merging. `MenuItem` and custom controls using
+`ProcessButtonEvents` do not consume `NextButton` properties.
 
 ## Explicit widget styles
 
@@ -316,7 +410,7 @@ style.Hovered.Background = Vec4{280, 40, 95, 1}
 style.Pressed.Background = Vec4{280, 35, 82, 1}
 style.Disabled.Text = Vec4{280, 10, 50, 1}
 
-if ButtonStyled("Preview", ButtonAttrs{Icon: SymSearch},
+if ButtonStyled("Preview", ButtonAttrs{Icon: IcoSearch},
     DefaultButtonLook(), style, Vec4{280, 70, 40, 1}) {
     preview()
 }
@@ -426,12 +520,16 @@ comfort settings. A zero shadow disables it, and `Border` can supply an explicit
 selected-cell border.
 
 `TextInputStyle` covers the field background, idle and hovered borders, text,
-placeholder, caret, selection, and inset. Focus uses `FocusRing`, or a nonzero
-`TextInputAttrs.Accent` override. IME underlines use the caret color. The lower
-`ProcessTextInput` / `DrawTextInputPlain` path accepts
-`TextInputConfigWithStyle(cfg, style)`; `LiteralColors` allows transparent zero
-colors. `ShapedTextLayoutStyled` supplies an explicit selection color for
-custom text renderers.
+placeholder, caret, selection, and inset, plus `DisabledBackground`/`DisabledBorder`/
+`DisabledText`, `ReadOnlyBackground`, `ErrorBorder`/`ErrorText`, and its embedded
+`ScrollBar` (`ScrollBarStyle`) for multiline text areas. Selection controls
+(`CheckBox`, `Radio`, `Switch`, `Segmented`) and `SliderStyle` likewise carry
+explicit `Disabled` paint tokens, and `TableStyle` includes `ResizeHandle` for
+column/pane dividers. Focus uses `FocusRing`, or a nonzero `TextInputAttrs.Accent`
+override. IME underlines use the caret color. The lower `ProcessTextInput` /
+`DrawTextInputPlain` path accepts `TextInputConfigWithStyle(cfg, style)`;
+`LiteralColors` allows transparent zero colors. `ShapedTextLayoutStyled` supplies
+an explicit selection color for custom text renderers.
 
 ```go
 style := LightColorScheme().TextInput
@@ -459,6 +557,14 @@ With `widgets` imported, `shirei.Modal` resolves its panel and scrim from the
 active scheme through `shirei.DefaultModalStyle`. For an explicit surface,
 call `ModalStyled(width, dismiss, ModalStyleForScheme(scheme), body)` or pass a
 `shirei.ModalStyle` directly. The body owns its widget styling.
+
+Newer composite and rich widgets derive their explicit style structs from any
+`ColorScheme` via matching `*StyleForScheme` helpers — including
+`SelectStyleForScheme`, `SplitPaneStyleForScheme`, `DialogStyleForScheme`,
+`LinkStyleForScheme`, `SelectableTextStyleForScheme`, `LargeTextStyleForScheme`,
+`TabStyleForScheme`, `TreeViewStyleForScheme`, `SpinBoxStyleForScheme`,
+`ColorPickerStyleForScheme`, and `DatePickerStyleForScheme` — which can be
+customized and passed straight into each widget's `*Styled` entry point.
 
 ## Focus appearance
 

@@ -166,9 +166,10 @@ its container an explicit key via `ContainerWithKey` so hover/drag identity
 follows the item. That key is separate from the DnD payload; demos often
 pass the same value to both for convenience.
 
-**Not for OS file drops.** This API is in-app item transfer. Platform file
-open/drag from Finder/Explorer is a different path (if/when exposed by the
-backend).
+**Not for OS file drops.** This API is for in-app item transfer. External file
+drops from the OS (Finder, Explorer, desktop file managers, or browser drag)
+arrive on `FrameInput.DroppedFiles` — supported across macOS, Windows, Wayland,
+X11, and Web.
 ---
 
 ## 6. API checklist

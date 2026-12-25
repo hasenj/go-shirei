@@ -135,9 +135,9 @@ func RootView() {
 					barGap = 8
 				}
 				Container(Attrs(Row, CrossMid, Gap(barGap), Expand, Pad2(8, 12), Background(220, 12, 6, 0.68), Corners(10), BorderWidth(1), BorderColor(0, 0, 100, 0.12), NoAnimate, NoClickThrough), func() {
-					icon, label := SymPlay, "Play"
+					icon, label := IcoPlay, "Play"
 					if player.Playing() {
-						icon, label = SymPause, "Pause"
+						icon, label = IcoPause, "Pause"
 					}
 					if flatIconButton(icon, label) {
 						if player.Playing() {
@@ -146,7 +146,7 @@ func RootView() {
 							player.Play()
 						}
 					}
-					if flatIconButton(SymRefresh, "Restart") {
+					if flatIconButton(IcoRefreshCw, "Restart") {
 						player.Seek(0)
 						player.Play()
 					}
@@ -160,9 +160,9 @@ func RootView() {
 					Container(Attrs(Row, CrossMid, MainAlign(AlignEnd), FixWidth(78)), func() {
 						Label(fmt.Sprintf("%s / %s", shortDuration(pos), shortDuration(dur)), FontSize(12), TextColor(0, 0, 88, 0.92))
 					})
-					icon, label = SymVolHigh, "Mute"
+					icon, label = IcoVolume2, "Mute"
 					if player.Muted() {
-						icon, label = SymVolMute, "Unmute"
+						icon, label = IcoVolumeX, "Unmute"
 					}
 					if flatIconButton(icon, label) {
 						player.SetMuted(!player.Muted())

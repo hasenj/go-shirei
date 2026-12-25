@@ -67,5 +67,5 @@ behaviors, application surfaces, and widget styling. The
 | **Linux** | FreeDesktop XDG Settings Portal (`org.freedesktop.appearance color-scheme`) | D-Bus signal (`SettingChanged`) via `godbus` |
 | **Web / WASM** | `window.matchMedia('(prefers-color-scheme: dark)')` | `MediaQueryList` change event listener |
 | **iOS** | `UITraitCollection.userInterfaceStyle` | Trait collection observer |
-| **Android** | `AConfiguration_getUiModeNight` | NDK configuration query |
+| **Android** | `AConfiguration_getUiModeNight` | Live `APP_CMD_CONFIG_CHANGED` updates (`androidbackend.OnConfigChanged`) |
 | **Other / Stub** | Fallback `false` | Safe no-op |

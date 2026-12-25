@@ -34,7 +34,7 @@ func root() {
 				Label("This panel is queued from inside the modal Popup.", FontSize(12), TextColor(0, 0, 40, 1))
 
 				var showPanel = Use[bool]("demo-panel")
-				if Button(SymMenu, "Open panel") {
+				if Button(IcoMenu, "Open panel") {
 					*showPanel = !*showPanel
 				}
 				PopupPanel(showPanel, GetLastId(), Attrs(Spacing(10), Corners(6), Pad(12), MinWidth(220)), func() {

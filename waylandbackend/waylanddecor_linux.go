@@ -134,7 +134,7 @@ func drawTitlebar() {
 // closeButton is a small flat "×" that highlights red on hover.
 func closeButton() bool {
 	clicked := false
-	Container(Attrs(Row, Center, FixSize(26, 26), Corners(5)), func() {
+	Container(Attrs(Row, Center, FixSize(26, 26), Corners(5), Cursor(CursorPointer)), func() {
 		NextAccessRole("button")
 		NextAccessLabel("Close window")
 		AssignAccess()
@@ -201,4 +201,19 @@ func resizeEdgeAt(x, y, w, h float32) uint32 {
 		return zxdg.ToplevelResizeEdgeBottom
 	}
 	return zxdg.ToplevelResizeEdgeNone
+}
+
+func cursorForResizeEdge(edge uint32) CursorShape {
+	switch edge {
+	case zxdg.ToplevelResizeEdgeTopLeft, zxdg.ToplevelResizeEdgeBottomRight:
+		return CursorNWSEResize
+	case zxdg.ToplevelResizeEdgeTopRight, zxdg.ToplevelResizeEdgeBottomLeft:
+		return CursorNESWResize
+	case zxdg.ToplevelResizeEdgeLeft, zxdg.ToplevelResizeEdgeRight:
+		return CursorEWResize
+	case zxdg.ToplevelResizeEdgeTop, zxdg.ToplevelResizeEdgeBottom:
+		return CursorNSResize
+	default:
+		return CursorDefault
+	}
 }

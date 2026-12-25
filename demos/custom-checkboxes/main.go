@@ -179,7 +179,7 @@ func MaterialCheck(on *bool, label string, accent Vec4, disabled bool) {
 			BorderWidth(2), BorderColorVec(border)), func() {
 			if *on {
 				// Slightly oversized tick so ink fills the rounded box.
-				Icon(SymITick, FontSize(size*1.15), TextColorVec(tick))
+				Icon(IcoCheck, FontSize(size*1.15), TextColorVec(tick))
 			}
 		})
 
@@ -278,7 +278,7 @@ func xpCheckFace(size float32, bg, grad Vec4, on bool, tick Vec4) {
 			// Oversized Microns tick (ink sits inside its em box). Do not use
 			// FontWeight(WeightBold): Microns has no bold face, so shaping
 			// yields zero glyphs and the check disappears.
-			Icon(SymITick, FontSize(size*1.55), TextColorVec(tick))
+			Icon(IcoCheck, FontSize(size*1.55), TextColorVec(tick))
 		}
 	})
 }

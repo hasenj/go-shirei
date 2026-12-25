@@ -38,7 +38,7 @@ func DeletionQueueStrip(s *Scanner) {
 		NextAccessName("delete_queue")
 		NextAccessValue(fmt.Sprint(len(s.deleteQueue)))
 		AssignAccess()
-		Icon(TypTrash, FontSize(18), TextColorVec(accent))
+		Icon(IcoTrash2, FontSize(18), TextColorVec(accent))
 		Container(Attrs(Grow(1), Extrinsic, FixHeight(36), Gap(3), Clip), func() {
 			Label(fmt.Sprintf("%d queued · %s", len(s.deleteQueue), FmtBytes(deletionSize(s), deletionSize(s))), FontSize(12), FontWeight(WeightSemibold), TextColorVec(accent))
 			label := "Nothing has been deleted yet."
@@ -107,9 +107,9 @@ func DeleteReviewModal(s *Scanner) {
 					NextAccessValue(e.Path)
 					AssignAccess()
 					Container(Attrs(Row, CrossMid, Expand, Gap(8)), func() {
-						icon := TypDocument
+						icon := IcoFileText
 						if e.IsDir {
-							icon = TypFolder
+							icon = IcoFolder
 						}
 						Icon(icon, FontSize(18))
 						Container(Attrs(Grow(1), Extrinsic, Expand, Clip), func() { Label(e.Name, FontSize(13), FontWeight(WeightSemibold)) })

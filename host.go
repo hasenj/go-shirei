@@ -39,6 +39,28 @@ type InputStateData struct {
 	AudioInterrupted bool
 }
 
+// ScrollPhase describes the gesture lifecycle of FrameInputData.Scroll and
+// FrameInputData.ScrollDirect on platforms with phased trackpad or touch-scroll
+// input (macOS NSEvent phase/momentumPhase, iOS, Android). Discrete notched
+// mouse wheels leave ScrollPhase == ScrollPhaseNone. Multiple phases sampled
+// within one frame tick combine as a bitmask.
+type ScrollPhase uint16
+
+const (
+	ScrollPhaseNone ScrollPhase = 0
+	ScrollPhaseMayBegin ScrollPhase = 1 << iota
+	ScrollPhaseBegan
+	ScrollPhaseChanged
+	ScrollPhaseEnded
+	ScrollPhaseCancelled
+	ScrollPhaseMomentum
+)
+
+// Has reports whether any bit in flag is set on p.
+func (p ScrollPhase) Has(flag ScrollPhase) bool {
+	return p&flag != 0
+}
+
 // FrameInputData is transient per-frame input (click, scroll, text, touch edges).
 // Stored on the active UI as ui.Host.FrameInput; cleared at end of each pass.
 type FrameInputData struct {
@@ -46,6 +68,13 @@ type FrameInputData struct {
 	Mouse        MouseAction
 	Motion       Vec2 // mouse movement
 	Scroll       Vec2
+	// ScrollDirect holds only the direct user-driven (non-momentum) scroll
+	// delta for this frame. Standard ScrollOnInput views continue reading
+	// Scroll (direct + momentum); direct-manipulation paging views read
+	// ScrollDirect alongside ScrollPhase so post-lift OS momentum never pushes
+	// a committed spring.
+	ScrollDirect Vec2
+	ScrollPhase  ScrollPhase
 
 	// ClickCount is the click-streak position of this frame's click:
 	// 1 for a single click, 2 for the second click of a double-click, and
@@ -59,12 +88,19 @@ type FrameInputData struct {
 
 	Text string // text inputted this frame (could come from IME completion)
 
-	// Touch edges this frame (ids only). Counts are the number of valid
-	// leading entries; remaining slots are unspecified.
+	// DroppedFiles holds local file paths dropped onto the window from the OS
+	// during this frame.
+	DroppedFiles []string
+
+	// Touch edges this frame. Counts are the number of valid leading entries;
+	// remaining slots are unspecified. EndedTouches[:TouchesEndedCount] carries
+	// the finalized TouchInfo snapshot (final Pos, Origin, Vel, MaxTravel,
+	// Cancelled, Claimed) parallel to TouchesEnded[:TouchesEndedCount].
 	TouchesBegan      [MaxTouches]uint32
 	TouchesBeganCount int
 	TouchesEnded      [MaxTouches]uint32
 	TouchesEndedCount int
+	EndedTouches      [MaxTouches]TouchInfo
 }
 
 // PreferredOrientation is an app → backend policy for how the window should

@@ -920,7 +920,7 @@ func SearchBar(state *FlameState, all, filtered []*FuncStat, total int64) {
 					if PressAction() {
 						searchQuery = ""
 					}
-					Icon(SymICross, FontSize(9))
+					Icon(IcoX, FontSize(9))
 				})
 			}
 		})

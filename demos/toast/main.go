@@ -27,7 +27,7 @@ func main() {
 		ToastExt(ToastAttrs{
 			Title:      "Saved",
 			Body:       "Could not open /Users/demo/Projects/old-repo — not a git repository",
-			Icon:       TypTick,
+			Icon:       IcoCheck,
 			Background: ToastBackgroundSuccess,
 			Duration:   30 * time.Second, // keep visible for the still
 		})
@@ -57,7 +57,7 @@ func RootView() {
 			ToastMessage("Could not open /Users/demo/Projects/very-long-name/old-repo — not a git repository")
 		}
 		if Button(NoIcon, "Title + icon") {
-			Toast(TypTick, "Saved", "Document written to disk.")
+			Toast(IcoCheck, "Saved", "Document written to disk.")
 		}
 	})
 
@@ -67,7 +67,7 @@ func RootView() {
 			ToastExt(ToastAttrs{
 				Title:      "Saved",
 				Body:       "Document written to disk.",
-				Icon:       TypTick,
+				Icon:       IcoCheck,
 				Background: ToastBackgroundSuccess,
 				Accent:     AccentMeadow,
 			})
@@ -76,7 +76,7 @@ func RootView() {
 			ToastExt(ToastAttrs{
 				Title:      "Unsaved changes",
 				Body:       "Your edits will be lost if you close this tab.",
-				Icon:       TypWarning,
+				Icon:       IcoTriangleAlert,
 				Background: ToastBackgroundWarning,
 				Accent:     AccentSunshine,
 				Duration:   8 * time.Second,
@@ -86,7 +86,7 @@ func RootView() {
 			ToastExt(ToastAttrs{
 				Title:      "Network unreachable",
 				Body:       "Check the VPN and try again.",
-				Icon:       TypTimesOutline,
+				Icon:       IcoCircleX,
 				Background: ToastBackgroundDanger,
 				Accent:     AccentRed,
 			})
@@ -95,12 +95,12 @@ func RootView() {
 			ToastExt(ToastAttrs{
 				Title:      "Tip",
 				Body:       "ToastExt stacks; dismiss with × or wait for the bar.",
-				Icon:       TypInfoLarge,
+				Icon:       IcoInfo,
 				Background: ToastBackgroundInfo,
 			})
 		}
 		if Button(NoIcon, "Accent") {
-			ToastWithAccent(TypBell, "Accent", "Countdown uses the given accent.", AccentSunshine)
+			ToastWithAccent(IcoBell, "Accent", "Countdown uses the given accent.", AccentSunshine)
 		}
 	})
 
@@ -109,7 +109,7 @@ func RootView() {
 		if Button(NoIcon, "Stack 3") {
 			ToastExt(ToastAttrs{Title: "One", Body: "First in the stack.", Background: ToastBackgroundInfo})
 			ToastExt(ToastAttrs{Title: "Two", Body: "Second — sits closer to the corner.", Background: ToastBackgroundInfo})
-			ToastExt(ToastAttrs{Title: "Three", Body: "Newest, on the corner.", Background: ToastBackgroundSuccess, Icon: TypTick})
+			ToastExt(ToastAttrs{Title: "Three", Body: "Newest, on the corner.", Background: ToastBackgroundSuccess, Icon: IcoCheck})
 		}
 		if Button(NoIcon, "Top-left") {
 			ToastExt(ToastAttrs{
@@ -123,7 +123,7 @@ func RootView() {
 			ToastExt(ToastAttrs{
 				Title:      "Needs attention",
 				Body:       "Negative Duration — no auto-dismiss. Close with ×.",
-				Icon:       TypWarning,
+				Icon:       IcoTriangleAlert,
 				Background: ToastBackgroundWarning,
 				Duration:   -1,
 			})

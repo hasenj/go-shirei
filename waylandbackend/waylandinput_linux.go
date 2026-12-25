@@ -57,8 +57,10 @@ func (*handler) HandlePointerEnter(ev wl.PointerEnterEvent) {
 
 	pointerWindow = w
 	pointerSerial = ev.Serial
-	applyCursor(ev.Serial) // Wayland needs us to set the cursor on every enter
+	pointerEnterSerial = ev.Serial
 	shirei.GetInputState().MousePoint = shirei.Vec2{ev.SurfaceX, ev.SurfaceY}
+	appliedCursorValid = false
+	syncWindowCursor(w) // Wayland needs us to set the cursor on every enter
 	recordAbsolutePointer(w, ev.SurfaceX, ev.SurfaceY)
 	tracePointer(w, "wl.pointer.enter", "serial=%d local=[%g %g]", ev.Serial, ev.SurfaceX, ev.SurfaceY)
 	currentWindow.dirty = true
@@ -74,6 +76,7 @@ func (*handler) HandlePointerLeave(ev wl.PointerLeaveEvent) {
 
 	if pointerWindow == w {
 		pointerWindow = nil
+		appliedCursorValid = false
 	}
 	tracePointer(w, "wl.pointer.leave", "serial=%d", ev.Serial)
 	pointerSerial = ev.Serial
@@ -177,7 +180,9 @@ func (*handler) HandlePointerAxisDiscrete(wl.PointerAxisDiscreteEvent) {}
 func setMouse(x, y float32) {
 	np := shirei.Vec2{x, y}
 	prev := shirei.GetInputState().MousePoint
-	shirei.GetFrameInput().Motion = shirei.Vec2Add(shirei.GetFrameInput().Motion, shirei.Vec2Sub(np, prev))
+	if prev != (shirei.Vec2{-1, -1}) {
+		shirei.GetFrameInput().Motion = shirei.Vec2Add(shirei.GetFrameInput().Motion, shirei.Vec2Sub(np, prev))
+	}
 	shirei.GetInputState().MousePoint = np
 }
 

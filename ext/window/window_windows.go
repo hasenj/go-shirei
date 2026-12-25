@@ -16,6 +16,7 @@ var (
 	comctl32 = syscall.NewLazyDLL("comctl32.dll")
 
 	procGetClientRect        = user32.NewProc("GetClientRect")
+	procClientToScreen       = user32.NewProc("ClientToScreen")
 	procGetDpiForWindow      = user32.NewProc("GetDpiForWindow")
 	procGetWindowRect        = user32.NewProc("GetWindowRect")
 	procGetCursorPos         = user32.NewProc("GetCursorPos")
@@ -203,10 +204,7 @@ func init() {
 
 		procSetWindowPos.Call(hwnd, 0, uintptr(devX), uintptr(devY), 0, 0, swpNoSize|swpNoZOrder|swpNoActivate)
 	}
-}
 
-func activatePlatformApp() {
-	win32backend.Activate()
 	getPlatformPosition = func(ctx shirei.BackendContext) (shirei.Vec2, bool) {
 		c, ok := ctx.(win32backend.Context)
 		if !ok {
@@ -236,13 +234,25 @@ func activatePlatformApp() {
 			return false
 		}
 		hwnd := uintptr(h)
-		var rc winRect
-		var pt point
-		procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
+		var client winRect
+		var origin, pt point
+		if r, _, _ := procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&client))); r == 0 {
+			return false
+		}
+		if r, _, _ := procClientToScreen.Call(hwnd, uintptr(unsafe.Pointer(&origin))); r == 0 {
+			return false
+		}
 		if r, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt))); r == 0 {
 			return false
 		}
-		return pt.x >= rc.left && pt.x < rc.right && pt.y >= rc.top && pt.y < rc.bottom
+		left := origin.x + client.left
+		top := origin.y + client.top
+		right := origin.x + client.right
+		bottom := origin.y + client.bottom
+		return pt.x >= left && pt.x < right && pt.y >= top && pt.y < bottom
 	}
+}
 
+func activatePlatformApp() {
+	win32backend.Activate()
 }

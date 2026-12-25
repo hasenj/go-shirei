@@ -28,4 +28,14 @@ func (Context) Activity() unsafe.Pointer {
 	return unsafe.Pointer(C.shirei_android_activity())
 }
 
+// Configuration returns the live glue-owned AConfiguration* (nil if unavailable).
+func (Context) Configuration() unsafe.Pointer {
+	return Configuration()
+}
+
+// Configuration returns the live glue-owned AConfiguration* (nil if unavailable).
+func Configuration() unsafe.Pointer {
+	return unsafe.Pointer(C.shirei_android_configuration())
+}
+
 var _ shirei.BackendContext = Context{}

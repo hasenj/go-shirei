@@ -116,15 +116,14 @@ func TestSnapshotWidgetGallery(t *testing.T) {
 	checkSnap(t, Snapshot(t.Name(), "widget_gallery", 900, 640, widgetGallery))
 }
 
-// Pins that the bundled icon fonts (Microns + Typicons) are registered for
-// headless renders: a regression turns every glyph below into a missing-glyph
-// box. Covers both families through Icon and a Button icon.
+// Pins that the bundled Lucide icon font is registered for headless renders:
+// a regression turns every glyph below into a missing-glyph box.
 func TestSnapshotIconGlyphs(t *testing.T) {
 	checkSnap(t, Snapshot(t.Name(), "icon_glyphs", 340, 90, func() {
 		Container(Attrs(Row, Viewport, CrossMid, Pad(16), Gap(14), Background(0, 0, 98, 1)), func() {
-			Icon(TypArrowUpThick, FontSize(24))
-			Icon(SymRefresh, FontSize(24))
-			Button(SymCopy, "Copy")
+			Icon(IcoArrowUp, FontSize(24))
+			Icon(IcoRefreshCw, FontSize(24))
+			Button(IcoCopy, "Copy")
 		})
 	}))
 }
@@ -179,4 +178,36 @@ func TestSnapshotTextInputIMEState2(t *testing.T) {
 
 func TestSnapshotTextInputIMEState3(t *testing.T) {
 	snapshotTextInputIMEState(t, "textinput_ime_state3_committed", "日本語での入力", "")
+}
+
+func TestIconButtonHeightParityAndBoldContainer(t *testing.T) {
+	scope := new(int)
+	var plainH, iconH, boldIconW f32
+	for range 3 {
+		GetHost().WindowSize = Vec2{400, 120}
+		GetHost().WindowScale = 1
+		RunFrameFn(func() {
+			ModAttrs(NoAnimate)
+			ContainerWithKey(scope, Attrs(Row, CrossAlign(AlignStart), Gap(8)), func() {
+				Container(Attrs(), func() {
+					Button(NoIcon, "Deploy")
+					plainH = GetResolvedHeight()
+				})
+				Container(Attrs(), func() {
+					Button(IcoRocket, "Deploy")
+					iconH = GetResolvedHeight()
+				})
+				Container(Attrs(AmendTextStyle(FontWeight(WeightBold))), func() {
+					Icon(IcoSearch, FontSize(14))
+					boldIconW = GetResolvedWidth()
+				})
+			})
+		})
+	}
+	if plainH <= 0 || plainH != iconH {
+		t.Fatalf("icon button height %.2f != plain button height %.2f", iconH, plainH)
+	}
+	if boldIconW <= 0 {
+		t.Fatalf("icon inside bold container resolved width %.2f; expected > 0", boldIconW)
+	}
 }

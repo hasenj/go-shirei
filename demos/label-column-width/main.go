@@ -74,7 +74,7 @@ func appView() {
 				})
 
 				Spacer(6)
-				if Button(SymBoxCross, "") {
+				if Button(IcoSquareX, "") {
 					delIdx = idx
 				}
 			})
@@ -103,7 +103,7 @@ func appView() {
 			})
 			Label(fmt.Sprintf("%.1fpx", next.height))
 			var enabled = len(next.label) > 0
-			if Button(SymPlus, "Add Row") {
+			if Button(IcoPlus, "Add Row") {
 				if enabled {
 					rows = append(rows, *next)
 					next = new(DataRow)

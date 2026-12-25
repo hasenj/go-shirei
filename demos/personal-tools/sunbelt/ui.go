@@ -83,24 +83,24 @@ func phaseVisuals(p Phase, dark bool) (IconGlyph, Vec4, Vec4) {
 	switch p {
 	case PhaseWork:
 		if dark {
-			return TypWeatherSunny, Vec4{202, 52, 26, 1}, Vec4{200, 82, 78, 1}
+			return IcoSun, Vec4{202, 52, 26, 1}, Vec4{200, 82, 78, 1}
 		}
-		return TypWeatherSunny, Vec4{202, 74, 91, 1}, Vec4{206, 68, 30, 1}
+		return IcoSun, Vec4{202, 74, 91, 1}, Vec4{206, 68, 30, 1}
 	case PhaseMorning:
 		if dark {
-			return TypAdjustBrightness, Vec4{36, 52, 25, 1}, Vec4{40, 86, 74, 1}
+			return IcoSun, Vec4{36, 52, 25, 1}, Vec4{40, 86, 74, 1}
 		}
-		return TypAdjustBrightness, Vec4{40, 82, 90, 1}, Vec4{32, 72, 30, 1}
+		return IcoSun, Vec4{40, 82, 90, 1}, Vec4{32, 72, 30, 1}
 	case PhaseEvening:
 		if dark {
-			return TypWeatherPartlySunny, Vec4{18, 48, 25, 1}, Vec4{22, 84, 74, 1}
+			return IcoCloudSun, Vec4{18, 48, 25, 1}, Vec4{22, 84, 74, 1}
 		}
-		return TypWeatherPartlySunny, Vec4{24, 78, 91, 1}, Vec4{18, 70, 34, 1}
+		return IcoCloudSun, Vec4{24, 78, 91, 1}, Vec4{18, 70, 34, 1}
 	default:
 		if dark {
-			return TypWeatherNight, Vec4{232, 32, 25, 1}, Vec4{226, 48, 78, 1}
+			return IcoMoon, Vec4{232, 32, 25, 1}, Vec4{226, 48, 78, 1}
 		}
-		return TypWeatherNight, Vec4{230, 34, 91, 1}, Vec4{232, 42, 36, 1}
+		return IcoMoon, Vec4{230, 34, 91, 1}, Vec4{232, 42, 36, 1}
 	}
 }
 
@@ -136,7 +136,7 @@ func toolbarView(pal palette, baseLocal time.Time) {
 				FixSize(30, 30), Corners(8), Center,
 				Background(32, 86, 54, 1), Grad(-12, 4, -8, 0),
 			), func() {
-				Icon(TypWeatherSunny, FontSize(19), TextColor(0, 0, 100, 1))
+				Icon(IcoSun, FontSize(19), TextColor(0, 0, 100, 1))
 			})
 			Container(Attrs(Gap(0)), func() {
 				Label("Sunbelt", FontSize(17), FontWeight(WeightBold))
@@ -148,7 +148,7 @@ func toolbarView(pal palette, baseLocal time.Time) {
 		// Date stepper + Now jump
 		Container(Attrs(Row, CrossMid, Gap(4)), func() {
 			NextAccessName("prev-day")
-			if CtrlButton(SymLeft, "", true) {
+			if CtrlButton(IcoChevronLeft, "", true) {
 				state.shiftDay(-1)
 			}
 			Container(Attrs(
@@ -159,12 +159,12 @@ func toolbarView(pal palette, baseLocal time.Time) {
 				Label(baseLocal.Format("Mon, Jan 2, 2006"), FontSize(12), FontWeight(WeightSemibold))
 			})
 			NextAccessName("next-day")
-			if CtrlButton(SymRight, "", true) {
+			if CtrlButton(IcoChevronRight, "", true) {
 				state.shiftDay(1)
 			}
 			Spacer(2)
 			NextAccessName("jump-now")
-			if CtrlButton(SymClock, "Now", true) {
+			if CtrlButton(IcoClock, "Now", true) {
 				state.jumpToInstant(state.Now)
 			}
 		})
@@ -185,9 +185,9 @@ func toolbarView(pal palette, baseLocal time.Time) {
 		})
 
 		// Theme toggle
-		themeIcon := TypWeatherNight
+		themeIcon := IcoMoon
 		if state.DarkMode {
-			themeIcon = TypWeatherSunny
+			themeIcon = IcoSun
 		}
 		NextAccessName("toggle-theme")
 		if CtrlButton(themeIcon, "", true) {
@@ -197,7 +197,7 @@ func toolbarView(pal palette, baseLocal time.Time) {
 		// Add city button
 		NextAccessName("add-city")
 		NextButtonType(ButtonPrimary)
-		if Button(SymPlus, "Add City") {
+		if Button(IcoPlus, "Add City") {
 			state.ShowAddCity = true
 			state.CitySearch = ""
 		}
@@ -311,7 +311,7 @@ func timelinePanelView(pal palette, base *City, baseMid, baseLocal, inst time.Ti
 							Label("CITIES", FontSize(11), FontWeight(WeightBold), TextColorVec(pal.mutedText))
 							Filler(1)
 							Container(Attrs(Row, CrossMid, Gap(3)), func() {
-								Icon(TypStar, FontSize(11), TextColor(36, 86, 48, 1))
+								Icon(IcoStar, FontSize(11), TextColor(36, 86, 48, 1))
 								Label("axis city", FontSize(11), TextColorVec(pal.subtleText))
 							})
 						})
@@ -369,9 +369,9 @@ func cityCardView(pal palette, city *City, index int, baseLocal, inst time.Time)
 					state.setBaseCity(city.ID)
 				}
 				if isBase {
-					Icon(TypStar, FontSize(14), TextColor(36, 86, 48, 1))
+					Icon(IcoStar, FontSize(14), TextColor(36, 86, 48, 1))
 				} else {
-					Icon(TypStarOutline, FontSize(14), TextColorVec(pal.subtleText))
+					Icon(IcoStar, FontSize(14), TextColorVec(pal.subtleText))
 				}
 			})
 
@@ -382,13 +382,13 @@ func cityCardView(pal palette, city *City, index int, baseLocal, inst time.Time)
 			if hovered {
 				// Reorder / remove controls on hover
 				Container(Attrs(Row, CrossMid, Gap(2)), func() {
-					if miniIconBtn(SymUp, index == 0, pal, "Move up") {
+					if miniIconBtn(IcoChevronUp, index == 0, pal, "Move up") {
 						state.moveCity(index, -1)
 					}
-					if miniIconBtn(SymDown, index == len(state.Cities)-1, pal, "Move down") {
+					if miniIconBtn(IcoChevronDown, index == len(state.Cities)-1, pal, "Move down") {
 						state.moveCity(index, 1)
 					}
-					if miniIconBtn(SymICross, len(state.Cities) <= 1, pal, "Remove city") {
+					if miniIconBtn(IcoX, len(state.Cities) <= 1, pal, "Remove city") {
 						state.removeCity(city.ID)
 					}
 				})
@@ -794,7 +794,7 @@ func addCityModalView(pal palette, inst time.Time) {
 		Container(Attrs(Row, Expand, CrossMid), func() {
 			Label("Add City", FontSize(16), FontWeight(WeightBold))
 			Filler(1)
-			if CtrlButton(SymICross, "Close", true) {
+			if CtrlButton(IcoX, "Close", true) {
 				state.ShowAddCity = false
 			}
 		})
@@ -834,12 +834,12 @@ func addCityModalView(pal palette, inst time.Time) {
 						Label(FormatTime(lt, state.Use24h), FontSize(12), FontWeight(WeightSemibold), TextColorVec(pal.mutedText))
 						Spacer(4)
 						if added {
-							if CtrlButton(SymICross, "Remove", len(state.Cities) > 1) {
+							if CtrlButton(IcoX, "Remove", len(state.Cities) > 1) {
 								state.removeCity(c.ID)
 							}
 						} else {
 							NextButtonType(ButtonPrimary)
-							if CtrlButton(SymPlus, "Add", true) {
+							if CtrlButton(IcoPlus, "Add", true) {
 								state.addCity(c)
 							}
 						}

@@ -2,6 +2,7 @@ package shirei
 
 var frameCleanups []func()
 var frameStarts []func()
+var sessionResets []func()
 
 // RegisterFrameStart registers a callback on the active window's UI thread,
 // before frame construction and its settling passes. Register during setup.
@@ -15,6 +16,12 @@ func RegisterFrameStart(fn func()) {
 // Callbacks clear transient builder state; they must not build UI.
 func RegisterFrameCleanup(fn func()) {
 	frameCleanups = append(frameCleanups, fn)
+}
+
+// RegisterSessionReset registers a callback run by ResetInputSession to clear
+// ephemeral per-UI interaction state (e.g. tooltip hover timers, open context menus).
+func RegisterSessionReset(fn func()) {
+	sessionResets = append(sessionResets, fn)
 }
 
 // hooks allow UI builders to associate custom (arbitrary) state with the current view

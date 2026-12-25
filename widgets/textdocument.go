@@ -2,10 +2,34 @@ package widgets
 
 import (
 	"io"
+	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
+
+// TextSearchOptions configures plain-text and regex search/replace on TextDocument.
+type TextSearchOptions struct {
+	CaseSensitive bool
+	WholeWord     bool
+	Regex         bool
+}
+
+// TextMatch is a half-open byte range [Start, End) in TextDocument.
+type TextMatch struct {
+	Start, End int
+}
+
+type documentLineDelta struct {
+	version                  uint64 // post-mutation d.version
+	line, oldLines, newLines int
+}
+
+type textSplice struct {
+	start             int // byte offset in the pre-edit document
+	removed, inserted string
+}
 
 // TextDocument is editable UTF-8 text, selection, and replacement-based undo
 // history. Its zero value is an empty document. Keep it in application state;
@@ -19,9 +43,13 @@ type TextDocument struct {
 	undo, redo              []documentEdit
 	serial, revision, saved uint64
 	generation              uint64
+	version                 uint64
 	selectionVersion        uint64
 	lastOp                  _EditOp
 	newline                 string
+	deltas                  [32]documentLineDelta
+	deltaHead               int
+	deltaLen                int
 }
 
 // Pieces view the original string or inserted fragments. End is cumulative,
@@ -34,16 +62,21 @@ type textPiece struct {
 type documentEdit struct {
 	start                         int
 	removed, inserted             string
+	splices                       []textSplice // non-empty for multi-match ReplaceAll
 	before, after                 [2]LinePos
 	beforeRevision, afterRevision uint64
 }
+
+// Version returns a strictly monotonic counter incremented on every content
+// mutation (SetText, edits, Undo, Redo, ReplaceRange, ReplaceAll).
+func (d *TextDocument) Version() uint64 { return d.version }
 
 // SetText replaces the document and clears selection, undo, and modified state.
 // Existing LF and CRLF line endings are preserved. New lines use the first
 // newline's convention (LF for an empty document).
 func (d *TextDocument) SetText(text string) {
-	generation, selectionVersion := d.generation+1, d.selectionVersion+1
-	*d = TextDocument{generation: generation, selectionVersion: selectionVersion, newline: "\n"}
+	generation, version, selectionVersion := d.generation+1, d.version+1, d.selectionVersion+1
+	*d = TextDocument{generation: generation, version: version, selectionVersion: selectionVersion, newline: "\n"}
 	if text != "" {
 		d.pieces = []textPiece{{text, len(text)}}
 	}
@@ -182,11 +215,16 @@ func (d *TextDocument) ReplaceSelection(text string) {
 	d.replaceSelection(text, _EditNone)
 }
 
-func (d *TextDocument) replaceSelection(text string, op _EditOp) {
+func (d *TextDocument) normalizeNewlines(text string) string {
 	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
 	if d.newline == "\r\n" {
 		text = strings.ReplaceAll(text, "\n", "\r\n")
 	}
+	return text
+}
+
+func (d *TextDocument) replaceSelection(text string, op _EditOp) {
+	text = d.normalizeNewlines(text)
 	a, b := d.offset(d.anchor), d.offset(d.cursor)
 	from, to := min(a, b), max(a, b)
 	d.replace(from, to, text, op)
@@ -290,6 +328,9 @@ func (d *TextDocument) splice(from, to int, text string) {
 	lo := sort.Search(len(d.starts), func(i int) bool { return d.starts[i] > from })
 	hi := sort.Search(len(d.starts), func(i int) bool { return d.starts[i] > to })
 	added := strings.Count(text, "\n")
+	firstLine := max(0, lo-1)
+	oldLines := (hi - lo) + 1
+	newLines := added + 1
 	n := len(d.starts)
 	delta := added - (hi - lo)
 	if delta > 0 {
@@ -308,6 +349,61 @@ func (d *TextDocument) splice(from, to int, text string) {
 		}
 	}
 	d.size += shift
+	d.version++
+	d.deltas[d.deltaHead] = documentLineDelta{
+		version:  d.version,
+		line:     firstLine,
+		oldLines: oldLines,
+		newLines: newLines,
+	}
+	d.deltaHead = (d.deltaHead + 1) % len(d.deltas)
+	if d.deltaLen < len(d.deltas) {
+		d.deltaLen++
+	}
+}
+
+func (d *TextDocument) setReplacedPieces(newText string) {
+	if newText == "" {
+		d.pieces = nil
+	} else {
+		d.pieces = []textPiece{{newText, len(newText)}}
+	}
+	d.size = len(newText)
+	d.starts = d.starts[:0]
+	d.starts = append(d.starts, 0)
+	for i := 0; i < len(newText); i++ {
+		if newText[i] == '\n' {
+			d.starts = append(d.starts, i+1)
+		}
+	}
+	d.version++
+	d.deltaHead = 0
+	d.deltaLen = 0
+}
+
+func (d *TextDocument) applySplices(splices []textSplice, reverse bool) {
+	cur := d.searchText()
+	var b strings.Builder
+	b.Grow(len(cur))
+	pos := 0
+	if !reverse {
+		for _, sp := range splices {
+			b.WriteString(cur[pos:sp.start])
+			b.WriteString(sp.inserted)
+			pos = sp.start + len(sp.removed)
+		}
+	} else {
+		delta := 0
+		for _, sp := range splices {
+			postStart := sp.start + delta
+			b.WriteString(cur[pos:postStart])
+			b.WriteString(sp.removed)
+			pos = postStart + len(sp.inserted)
+			delta += len(sp.inserted) - len(sp.removed)
+		}
+	}
+	b.WriteString(cur[pos:])
+	d.setReplacedPieces(b.String())
 }
 
 // Undo restores one edit group and its selection. It reports whether it acts.
@@ -318,7 +414,11 @@ func (d *TextDocument) Undo() bool {
 	e := d.undo[len(d.undo)-1]
 	d.undo[len(d.undo)-1] = documentEdit{}
 	d.undo = d.undo[:len(d.undo)-1]
-	d.splice(e.start, e.start+len(e.inserted), e.removed)
+	if len(e.splices) > 0 {
+		d.applySplices(e.splices, true)
+	} else {
+		d.splice(e.start, e.start+len(e.inserted), e.removed)
+	}
 	d.anchor, d.cursor = e.before[0], e.before[1]
 	d.revision = e.beforeRevision
 	d.redo = append(d.redo, e)
@@ -335,7 +435,11 @@ func (d *TextDocument) Redo() bool {
 	e := d.redo[len(d.redo)-1]
 	d.redo[len(d.redo)-1] = documentEdit{}
 	d.redo = d.redo[:len(d.redo)-1]
-	d.splice(e.start, e.start+len(e.removed), e.inserted)
+	if len(e.splices) > 0 {
+		d.applySplices(e.splices, false)
+	} else {
+		d.splice(e.start, e.start+len(e.removed), e.inserted)
+	}
 	d.anchor, d.cursor = e.after[0], e.after[1]
 	d.revision = e.afterRevision
 	d.undo = append(d.undo, e)
@@ -344,9 +448,369 @@ func (d *TextDocument) Redo() bool {
 	return true
 }
 
+func (d *TextDocument) searchText() string {
+	switch len(d.pieces) {
+	case 0:
+		return ""
+	case 1:
+		return d.pieces[0].text
+	default:
+		return d.Text()
+	}
+}
+
+func (d *TextDocument) byteAt(offset int) byte {
+	i := sort.Search(len(d.pieces), func(i int) bool { return d.pieces[i].end > offset })
+	p := d.pieces[i]
+	return p.text[offset-(p.end-len(p.text))]
+}
+
+func (d *TextDocument) snapRuneBoundary(offset int) int {
+	if offset <= 0 {
+		return 0
+	}
+	if offset >= d.size {
+		return d.size
+	}
+	for offset > 0 && (d.byteAt(offset)&0xC0) == 0x80 {
+		offset--
+	}
+	return offset
+}
+
+func isSearchWordRune(r rune) bool {
+	return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r)
+}
+
+func matchesWholeWord(text string, start, end int) bool {
+	if start == end {
+		if start > 0 {
+			if prev, _ := utf8.DecodeLastRuneInString(text[:start]); isSearchWordRune(prev) {
+				return false
+			}
+		}
+		if end < len(text) {
+			if next, _ := utf8.DecodeRuneInString(text[end:]); isSearchWordRune(next) {
+				return false
+			}
+		}
+		return true
+	}
+	firstR, _ := utf8.DecodeRuneInString(text[start:end])
+	if start > 0 && isSearchWordRune(firstR) {
+		if prev, _ := utf8.DecodeLastRuneInString(text[:start]); isSearchWordRune(prev) {
+			return false
+		}
+	}
+	lastR, _ := utf8.DecodeLastRuneInString(text[start:end])
+	if end < len(text) && isSearchWordRune(lastR) {
+		if next, _ := utf8.DecodeRuneInString(text[end:]); isSearchWordRune(next) {
+			return false
+		}
+	}
+	return true
+}
+
+func lowerASCIIByte(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
+}
+
+func runesEqualFold(a, b rune) bool {
+	if a == b {
+		return true
+	}
+	if a < 0x80 && b < 0x80 {
+		if a >= 'A' && a <= 'Z' {
+			a += 'a' - 'A'
+		}
+		if b >= 'A' && b <= 'Z' {
+			b += 'a' - 'A'
+		}
+		return a == b
+	}
+	for f := unicode.SimpleFold(a); f != a; f = unicode.SimpleFold(f) {
+		if f == b {
+			return true
+		}
+	}
+	return false
+}
+
+func matchFoldAt(text string, offset int, qRunes []rune) (int, bool) {
+	pos := offset
+	for _, qr := range qRunes {
+		if pos >= len(text) {
+			return 0, false
+		}
+		if b := text[pos]; b < 0x80 && qr < 0x80 {
+			if lowerASCIIByte(b) != lowerASCIIByte(byte(qr)) {
+				return 0, false
+			}
+			pos++
+			continue
+		}
+		tr, sz := utf8.DecodeRuneInString(text[pos:])
+		if !runesEqualFold(tr, qr) {
+			return 0, false
+		}
+		pos += sz
+	}
+	return pos, true
+}
+
+func findPlainFold(text, query string, wholeWord bool) []TextMatch {
+	qRunes := []rune(query)
+	if len(qRunes) == 0 || len(text) == 0 {
+		return nil
+	}
+	asciiQuery := true
+	for i := 0; i < len(query); i++ {
+		if query[i] >= 0x80 {
+			asciiQuery = false
+			break
+		}
+	}
+	firstLower := lowerASCIIByte(query[0])
+	firstQR := qRunes[0]
+
+	var matches []TextMatch
+	for i := 0; i < len(text); {
+		b := text[i]
+		if asciiQuery && b < 0x80 {
+			if lowerASCIIByte(b) != firstLower {
+				i++
+				continue
+			}
+			if end, ok := matchFoldAt(text, i, qRunes); ok {
+				if !wholeWord || matchesWholeWord(text, i, end) {
+					matches = append(matches, TextMatch{Start: i, End: end})
+					i = end
+					continue
+				}
+			}
+			i++
+			continue
+		}
+		r, sz := utf8.DecodeRuneInString(text[i:])
+		if runesEqualFold(r, firstQR) {
+			if end, ok := matchFoldAt(text, i, qRunes); ok {
+				if !wholeWord || matchesWholeWord(text, i, end) {
+					matches = append(matches, TextMatch{Start: i, End: end})
+					i = end
+					continue
+				}
+			}
+		}
+		i += sz
+	}
+	return matches
+}
+
+func compileSearchRegexp(query string, caseSensitive bool) (*regexp.Regexp, error) {
+	prefix := "(?m)"
+	if !caseSensitive {
+		prefix = "(?mi)"
+	}
+	return regexp.Compile(prefix + query)
+}
+
+// FindAll returns all non-overlapping matches of query in document byte order.
+// Returns (nil, nil) for an empty query, or an error if Regex is true and query
+// fails to compile. Regex mode compiles with multi-line (^/$) semantics; in
+// CRLF documents Go's regexp matches $ before '\n'.
+func (d *TextDocument) FindAll(query string, opts TextSearchOptions) ([]TextMatch, error) {
+	if query == "" {
+		return nil, nil
+	}
+	text := d.searchText()
+	if opts.Regex {
+		re, err := compileSearchRegexp(query, opts.CaseSensitive)
+		if err != nil {
+			return nil, err
+		}
+		locs := re.FindAllStringIndex(text, -1)
+		if len(locs) == 0 {
+			return nil, nil
+		}
+		matches := make([]TextMatch, 0, len(locs))
+		for _, loc := range locs {
+			if opts.WholeWord && !matchesWholeWord(text, loc[0], loc[1]) {
+				continue
+			}
+			matches = append(matches, TextMatch{Start: loc[0], End: loc[1]})
+		}
+		return matches, nil
+	}
+	if !opts.CaseSensitive {
+		return findPlainFold(text, query, opts.WholeWord), nil
+	}
+	var matches []TextMatch
+	for pos := 0; pos <= len(text)-len(query); {
+		idx := strings.Index(text[pos:], query)
+		if idx < 0 {
+			break
+		}
+		start := pos + idx
+		end := start + len(query)
+		if !opts.WholeWord || matchesWholeWord(text, start, end) {
+			matches = append(matches, TextMatch{Start: start, End: end})
+			pos = end
+		} else {
+			_, sz := utf8.DecodeRuneInString(text[start:])
+			pos = start + max(1, sz)
+		}
+	}
+	return matches, nil
+}
+
+// ReplaceRange replaces document byte range [start, end) with replacement as a
+// single undoable step. Newlines in replacement are normalized to d's convention.
+// Offsets are clamped to valid UTF-8 rune boundaries.
+func (d *TextDocument) ReplaceRange(start, end int, replacement string) {
+	start = d.snapRuneBoundary(start)
+	end = d.snapRuneBoundary(end)
+	if start > end {
+		start, end = end, start
+	}
+	d.lastOp = _EditNone
+	d.replace(start, end, d.normalizeNewlines(replacement), _EditNone)
+}
+
+// replaceMatch expands replacement for a single match (honoring regex capture
+// groups when opts.Regex is true) and returns the normalized replacement text.
+func (d *TextDocument) replaceMatch(m TextMatch, query, replacement string, opts TextSearchOptions) (string, bool) {
+	if m.Start < 0 || m.End < m.Start || m.End > d.size {
+		return "", false
+	}
+	if !opts.Regex {
+		return d.normalizeNewlines(replacement), true
+	}
+	re, err := compileSearchRegexp(query, opts.CaseSensitive)
+	if err != nil {
+		return "", false
+	}
+	matched := d.slice(m.Start, m.End)
+	sub := re.FindStringSubmatchIndex(matched)
+	if sub == nil {
+		return "", false
+	}
+	expanded := string(re.ExpandString(nil, replacement, matched, sub))
+	return d.normalizeNewlines(expanded), true
+}
+
+// ReplaceAll replaces all matches of query with replacement as a single undoable
+// step and returns the replacement count. When opts.Regex is true, replacement
+// expands $1 / ${name} / $$ capture references. Returns (0, nil) when nothing matches.
+func (d *TextDocument) ReplaceAll(query, replacement string, opts TextSearchOptions) (int, error) {
+	if query == "" {
+		return 0, nil
+	}
+	text := d.searchText()
+	var matches []TextMatch
+	var repls []string
+	if opts.Regex {
+		re, err := compileSearchRegexp(query, opts.CaseSensitive)
+		if err != nil {
+			return 0, err
+		}
+		subs := re.FindAllStringSubmatchIndex(text, -1)
+		if len(subs) == 0 {
+			return 0, nil
+		}
+		matches = make([]TextMatch, 0, len(subs))
+		repls = make([]string, 0, len(subs))
+		var dst []byte
+		for _, sub := range subs {
+			start, end := sub[0], sub[1]
+			if opts.WholeWord && !matchesWholeWord(text, start, end) {
+				continue
+			}
+			matches = append(matches, TextMatch{Start: start, End: end})
+			dst = re.ExpandString(dst[:0], replacement, text, sub)
+			repls = append(repls, d.normalizeNewlines(string(dst)))
+		}
+	} else {
+		var err error
+		matches, err = d.FindAll(query, opts)
+		if err != nil {
+			return 0, err
+		}
+	}
+	if len(matches) == 0 {
+		return 0, nil
+	}
+	normRepl := ""
+	if !opts.Regex {
+		normRepl = d.normalizeNewlines(replacement)
+	}
+	if len(matches) == 1 {
+		r := normRepl
+		if opts.Regex {
+			r = repls[0]
+		}
+		d.lastOp = _EditNone
+		d.replace(matches[0].Start, matches[0].End, r, _EditNone)
+		return 1, nil
+	}
+
+	var b strings.Builder
+	b.Grow(len(text))
+	splices := make([]textSplice, 0, len(matches))
+	cursor := 0
+	lastEndInNew := 0
+	anyChange := false
+	for i, m := range matches {
+		b.WriteString(text[cursor:m.Start])
+		r := normRepl
+		if opts.Regex {
+			r = repls[i]
+		}
+		removed := text[m.Start:m.End]
+		if removed != r {
+			anyChange = true
+		}
+		b.WriteString(r)
+		splices = append(splices, textSplice{
+			start:    m.Start,
+			removed:  removed,
+			inserted: r,
+		})
+		cursor = m.End
+		lastEndInNew = b.Len()
+	}
+	b.WriteString(text[cursor:])
+	if !anyChange {
+		return len(matches), nil
+	}
+	e := documentEdit{
+		splices:        splices,
+		before:         [2]LinePos{d.anchor, d.cursor},
+		beforeRevision: d.revision,
+	}
+	d.setReplacedPieces(b.String())
+	d.cursor = d.position(lastEndInNew)
+	d.anchor = d.cursor
+	d.selectionVersion++
+	d.serial++
+	d.revision = d.serial
+	e.after, e.afterRevision = [2]LinePos{d.anchor, d.cursor}, d.revision
+	d.redo = nil
+	d.undo = append(d.undo, e)
+	if len(d.undo) > editHistoryCap {
+		copy(d.undo, d.undo[1:])
+		d.undo[len(d.undo)-1] = documentEdit{}
+		d.undo = d.undo[:len(d.undo)-1]
+	}
+	d.lastOp = _EditNone
+	return len(matches), nil
+}
+
 // apply resolves line-local editing through the same rune/cluster vocabulary
 // as TextInput. Cross-line replacements go through the document's splice.
-func (d *TextDocument) apply(cmd _EditCommand, bounds []int) (r _EditResult) {
+func (d *TextDocument) apply(cmd _EditCommand, bounds, lineStarts []int) (r _EditResult) {
 	switch cmd.Op {
 	case _EditInsert:
 		d.replaceSelection(cmd.Text, cmd.Op)
@@ -404,7 +868,7 @@ func (d *TextDocument) apply(cmd _EditCommand, bounds []int) (r _EditResult) {
 		case _EditDeleteToLineStart:
 			cmd.Op = _EditMoveLineStart
 		}
-		e := _EditState{Runes: []rune(d.Line(d.cursor.Line)), Cursor: d.cursor.Rune, Anchor: d.cursor.Rune, Bounds: bounds}
+		e := _EditState{Runes: []rune(d.Line(d.cursor.Line)), Cursor: d.cursor.Rune, Anchor: d.cursor.Rune, Bounds: bounds, LineStarts: lineStarts}
 		target := d.cursor
 		left := cmd.Op == _EditMoveLeft || cmd.Op == _EditMoveWordLeft
 		right := cmd.Op == _EditMoveRight || cmd.Op == _EditMoveWordRight

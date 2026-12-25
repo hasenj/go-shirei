@@ -104,15 +104,15 @@ func renderHeader(preset Preset, cat Category, accent Vec4) {
 		}
 
 		// Preview soft chime button.
-		if hudIconBtn("preview_chime", "Preview soft chime", TypBell, state.ChimeFlash > 0.05, accent) {
+		if hudIconBtn("preview_chime", "Preview soft chime", IcoBell, state.ChimeFlash > 0.05, accent) {
 			triggerChime(cat, true)
 		}
 
 		// Mute / unmute chime toggle.
-		volIcon := TypVolumeUp
+		volIcon := IcoVolume2
 		volLabel := "Mute chime"
 		if state.Muted {
-			volIcon = TypVolumeMute
+			volIcon = IcoVolumeX
 			volLabel = "Unmute chime"
 		}
 		if hudIconBtn("mute", volLabel, volIcon, state.Muted, Vec4{36, 76, 62, 1}) {
@@ -120,7 +120,7 @@ func renderHeader(preset Preset, cat Category, accent Vec4) {
 		}
 
 		// Close overlay button.
-		if hudIconBtn("close", "Close Steep HUD", SymICross, false, Vec4{4, 72, 62, 1}) {
+		if hudIconBtn("close", "Close Steep HUD", IcoX, false, Vec4{4, 72, 62, 1}) {
 			app.Quit()
 		}
 	})
@@ -139,7 +139,7 @@ func renderHero(preset Preset, cat Category, accent Vec4) {
 			centerIcon := cat.Icon()
 			iconCol := Vec4{accent[0], min(88, accent[1]+6), min(84, accent[2]+18), 0.95}
 			if state.Status == StatusDone {
-				centerIcon = TypTick
+				centerIcon = IcoCheck
 				iconCol = Vec4{accent[0], min(95, accent[1]+10), min(90, accent[2]+22), 1}
 			} else if state.Status == StatusPaused {
 				iconCol = Vec4{215, 12, 72, 0.85}
@@ -169,24 +169,24 @@ func renderHero(preset Preset, cat Category, accent Vec4) {
 
 			// Transport & quick time nudge controls.
 			Container(Attrs(Row, Expand, CrossMid, Gap(5)), func() {
-				primaryIcon := SymPlay
+				primaryIcon := IcoPlay
 				primaryLabel := "Start"
 				switch state.Status {
 				case StatusRunning:
-					primaryIcon = SymPause
+					primaryIcon = IcoPause
 					primaryLabel = "Pause"
 				case StatusPaused:
-					primaryIcon = SymPlay
+					primaryIcon = IcoPlay
 					primaryLabel = "Resume"
 				case StatusDone:
-					primaryIcon = SymReplay
+					primaryIcon = IcoRotateCcw
 					primaryLabel = "Again"
 				}
 				if hudPrimaryBtn("toggle_timer", primaryLabel, primaryIcon, accent) {
 					state.ToggleStartPause(time.Now())
 				}
 
-				if hudSquareBtn("reset_timer", "Reset timer", SymReplay) {
+				if hudSquareBtn("reset_timer", "Reset timer", IcoRotateCcw) {
 					state.Reset()
 				}
 

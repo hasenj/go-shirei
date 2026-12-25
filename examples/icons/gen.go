@@ -1,11 +1,9 @@
 //go:build ignore
 
-// Generates icons_gen.go: a NamedIcon entry for every Sym* (Microns) and
-// Typ* (Typicons) IconGlyph var in the widgets package, in source order —
-// the files group related icons together, which reads better in the gallery
-// than alphabetical would. The emitted table references the vars by name,
-// so a rename or removal in widgets breaks this example's build instead of
-// silently drifting.
+// Generates icons_gen.go: a NamedIcon entry for every Ico* (Lucide) IconGlyph
+// var in the widgets package. The emitted table references the vars by name, so
+// a rename or removal in widgets breaks this example's build rather than
+// drifting.
 //
 // Run from this directory (go generate does): go run gen.go
 package main
@@ -26,13 +24,8 @@ func main() {
 	buf.WriteString("package main\n\n")
 	buf.WriteString("import . \"go.hasen.dev/shirei/widgets\"\n\n")
 	buf.WriteString("var allIcons = []*NamedIcon{\n")
-	for _, src := range []struct{ path, prefix string }{
-		{"../../widgets/microns.go", "Sym"},
-		{"../../widgets/typicons.go", "Typ"},
-	} {
-		for _, name := range varNames(src.path, src.prefix) {
-			fmt.Fprintf(&buf, "\t{%q, %s},\n", name, name)
-		}
+	for _, name := range varNames("../../widgets/lucide_gen.go", "Ico") {
+		fmt.Fprintf(&buf, "\t{%q, %s},\n", name, name)
 	}
 	buf.WriteString("}\n")
 	if err := os.WriteFile("icons_gen.go", buf.Bytes(), 0644); err != nil {

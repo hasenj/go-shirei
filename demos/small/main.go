@@ -29,7 +29,7 @@ func RootView() {
 	Container(Attrs(Viewport, Background(220, 10, 97, 1)), func() {
 		Container(Attrs(Row, CrossMid, Pad(20), Gap(10)), func() {
 			Label(fmt.Sprintf("Counter: %d", count))
-			if Button(SymIPlus, "Increment") {
+			if Button(IcoPlus, "Increment") {
 				count++
 			}
 		})

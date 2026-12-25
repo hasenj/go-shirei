@@ -395,6 +395,9 @@ func formatAccessNode(n AccessNode) string {
 	if n.Checked {
 		b.WriteString("checked: true\n")
 	}
+	if n.Selected {
+		b.WriteString("selected: true\n")
+	}
 	if n.Value != "" {
 		fmt.Fprintf(&b, "value: %s\n", oneLine(n.Value))
 	}

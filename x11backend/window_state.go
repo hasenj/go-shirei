@@ -6,7 +6,15 @@ import (
 	"github.com/jezek/xgb/shm"
 	"github.com/jezek/xgb/xproto"
 	"go.hasen.dev/shirei"
+	"go.hasen.dev/shirei/internal/deadkey"
 )
+
+type xdndState struct {
+	source       xproto.Window
+	version      uint32
+	hasURIList   bool
+	awaitingDrop bool
+}
 
 type windowState struct {
 	ui                    *shirei.UI
@@ -35,8 +43,13 @@ type windowState struct {
 	shmData                    []byte
 
 	ime                       imeState
+	deadComposer              deadkey.Composer
+	xdnd                      xdndState
 	pendingPaste, pendingText string
 	hasPendingPaste           bool
+	pendingDroppedFiles       []string
+	lastCursor                shirei.CursorShape
+	haveLastCursor            bool
 }
 
 var mainWindow = &windowState{ui: shirei.ActiveUI(), windowScale: 1, dirty: true}

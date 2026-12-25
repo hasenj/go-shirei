@@ -13,6 +13,7 @@ var (
 	user32   = syscall.NewLazyDLL("user32.dll")
 	gdi32    = syscall.NewLazyDLL("gdi32.dll")
 	imm32    = syscall.NewLazyDLL("imm32.dll")
+	shell32  = syscall.NewLazyDLL("shell32.dll")
 
 	procGetCurrentThreadID = kernel32.NewProc("GetCurrentThreadId")
 	procGetModuleHandleW   = kernel32.NewProc("GetModuleHandleW")
@@ -30,6 +31,10 @@ var (
 	procTranslateMessage         = user32.NewProc("TranslateMessage")
 	procDispatchMessageW         = user32.NewProc("DispatchMessageW")
 	procLoadCursorW              = user32.NewProc("LoadCursorW")
+	procSetCursor                = user32.NewProc("SetCursor")
+	procGetCursorPos             = user32.NewProc("GetCursorPos")
+	procWindowFromPoint          = user32.NewProc("WindowFromPoint")
+	procGetCapture               = user32.NewProc("GetCapture")
 	procMonitorFromWindow        = user32.NewProc("MonitorFromWindow")
 	procMonitorFromRect          = user32.NewProc("MonitorFromRect")
 	procGetMonitorInfoW          = user32.NewProc("GetMonitorInfoW")
@@ -54,6 +59,7 @@ var (
 	procGetKeyState              = user32.NewProc("GetKeyState")
 	procSetCapture               = user32.NewProc("SetCapture")
 	procReleaseCapture           = user32.NewProc("ReleaseCapture")
+	procTrackMouseEvent          = user32.NewProc("TrackMouseEvent")
 	procAdjustWindowRectEx       = user32.NewProc("AdjustWindowRectEx")
 	procAdjustWindowRectExForDpi = user32.NewProc("AdjustWindowRectExForDpi")
 	procGetDpiForWindow          = user32.NewProc("GetDpiForWindow")
@@ -86,6 +92,11 @@ var (
 	procImmGetCompositionString = imm32.NewProc("ImmGetCompositionStringW")
 	procImmSetCandidateWindow   = imm32.NewProc("ImmSetCandidateWindow")
 	procImmNotifyIME            = imm32.NewProc("ImmNotifyIME")
+
+	procDragAcceptFiles = shell32.NewProc("DragAcceptFiles")
+	procDragQueryFileW  = shell32.NewProc("DragQueryFileW")
+	procDragQueryPoint  = shell32.NewProc("DragQueryPoint")
+	procDragFinish      = shell32.NewProc("DragFinish")
 )
 
 // procAvailable reports whether a lazily-bound proc exists in its DLL, so the
@@ -104,6 +115,7 @@ const (
 	wmClose               = 0x0010
 	wmQuit                = 0x0012
 	wmErasebkgnd          = 0x0014
+	wmSetcursor           = 0x0020
 	wmInputlangchange     = 0x0051
 	wmKeydown             = 0x0100
 	wmKeyup               = 0x0101
@@ -123,9 +135,12 @@ const (
 	wmMbuttonup           = 0x0208
 	wmMousewheel          = 0x020A
 	wmMousehwheel         = 0x020E
+	wmCapturechanged      = 0x0215
+	wmDropfiles           = 0x0233
 	wmImeSetcontext       = 0x0281
 	wmImeNotify           = 0x0282
 	wmImeChar             = 0x0286
+	wmMouseleave          = 0x02A3
 	wmDpichanged          = 0x02E0
 	wmSeticon             = 0x0080
 	wmNccalcsize          = 0x0083
@@ -168,7 +183,20 @@ const (
 	swpNoSize     = 0x0001
 	hwndTopMost   = ^uintptr(0)
 
-	idcArrow = 32512
+	htClient = 1
+
+	idcArrow       = 32512
+	idcIbeam       = 32513
+	idcWait        = 32514
+	idcCross       = 32515
+	idcSizenwse    = 32642
+	idcSizenesw    = 32643
+	idcSizewe      = 32644
+	idcSizens      = 32645
+	idcSizeall     = 32646
+	idcNo          = 32648
+	idcHand        = 32649
+	idcAppstarting = 32650
 
 	smCXScreen      = 0      // GetSystemMetrics: primary monitor width in pixels
 	smCYScreen      = 1      // GetSystemMetrics: primary monitor height in pixels
@@ -187,6 +215,8 @@ const (
 	dpiPerMonitorAwareV2 = ^uintptr(3)
 
 	logPixelsX = 88 // GetDeviceCaps index: horizontal DPI
+
+	tmeLeave = 0x00000002
 )
 
 // IMM32 composition flags and command constants.
@@ -237,6 +267,13 @@ const (
 
 type win32Point struct{ X, Y int32 }
 type win32Rect struct{ Left, Top, Right, Bottom int32 }
+
+type trackMouseEvent struct {
+	Size      uint32
+	Flags     uint32
+	HwndTrack syscall.Handle
+	HoverTime uint32
+}
 
 type candidateForm struct {
 	Index      uint32

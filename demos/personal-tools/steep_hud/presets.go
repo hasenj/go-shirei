@@ -36,13 +36,13 @@ func (c Category) Label() string {
 func (c Category) Icon() IconGlyph {
 	switch c {
 	case CatTea:
-		return TypLeaf
+		return IcoLeaf
 	case CatCoffee:
-		return TypCoffee
+		return IcoCoffee
 	case CatEyes:
-		return TypEye
+		return IcoEye
 	default:
-		return TypStopwatch
+		return IcoTimer
 	}
 }
 

@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"hash/maphash"
 	"math"
-	"runtime"
 	"slices"
 	"sync"
 	"time"
@@ -91,10 +90,39 @@ func RequestNextFrame() {
 	forEachWindowUI(func(u *UI) { u.RequestFrame() })
 }
 
+// FrameTime returns the timestamp captured at the start of the current frame pass.
+func FrameTime() time.Time {
+	return ui.frameStart
+}
+
+// RequestNextFrameAfter schedules a single wake-up frame after delay d without
+// spinning on intermediate frames. Calling with d <= 0 is equivalent to
+// RequestNextFrame. Multiple positive calls in one frame coalesce to the
+// shortest delay; stopping calls on a later frame cancels the pending timer.
+func RequestNextFrameAfter(d time.Duration) {
+	if d <= 0 {
+		RequestNextFrame()
+		return
+	}
+	if ui.pendingWakeDelay == 0 || d < ui.pendingWakeDelay {
+		ui.pendingWakeDelay = d
+	}
+}
+
+func cancelWakeTimer(u *UI) {
+	u.wakeGen.Add(1)
+	if u.wakeTimer != nil {
+		u.wakeTimer.Stop()
+		u.wakeTimer = nil
+	}
+}
+
 func frameHasTransientInput() bool {
 	fi := ui.Host.FrameInput
 	return fi.AccessAction.Kind != 0 || fi.Mouse != 0 || fi.Key != 0 || fi.Text != "" ||
-		fi.Scroll != (Vec2{}) || fi.Motion != (Vec2{}) ||
+		len(fi.DroppedFiles) > 0 ||
+		fi.Scroll != (Vec2{}) || fi.ScrollDirect != (Vec2{}) || fi.ScrollPhase != 0 ||
+		fi.Motion != (Vec2{}) ||
 		fi.TouchesBeganCount > 0 || fi.TouchesEndedCount > 0
 }
 
@@ -164,12 +192,20 @@ const ModNone Modifiers = 0
 // backends drop contacts beyond this.
 const MaxTouches = 10
 
-// TouchInfo is one contact in ui.Host.Input.Touches. Backends fill Active/Id/Pos;
-// force/radius/rotation are omitted until needed.
+// TouchTapSlop is the maximum Euclidean travel distance in logical points
+// within which a touch contact remains eligible to complete a tap/click.
+const TouchTapSlop float32 = 10
+
+// TouchInfo is one contact in ui.Host.Input.Touches (or FrameInput.EndedTouches).
 type TouchInfo struct {
-	Active bool
-	Id     uint32 // stable for the life of this contact; new value next contact
-	Pos    Vec2   // logical points, same space as MousePoint
+	Active    bool
+	Id        uint32  // stable for the life of this contact; new value next contact
+	Pos       Vec2    // logical points, same space as MousePoint
+	Origin    Vec2    // logical point where this contact began
+	Vel       Vec2    // recency-weighted finger velocity (pt/s)
+	MaxTravel float32 // max Euclidean distance (pt) from Origin during this contact
+	Cancelled bool    // true on EndedTouches when the OS cancelled the contact
+	Claimed   bool    // true when a gesture recognizer claimed this contact via ClaimTouch
 }
 
 // ContainerTouchInfo is one entry in the per-frame touchingList: a touch id
@@ -225,11 +261,13 @@ type FrameOutputData struct {
 
 	Surfaces []Surface
 
-	Copy    string // things we want to put into the clipboard
-	Paste   bool   // to request a clipboard read!
-	OpenURL string // open in system browser / scheme handler after the frame
+	Copy    string      // things we want to put into the clipboard
+	Paste   bool        // to request a clipboard read!
+	OpenURL string      // open in system browser / scheme handler after the frame
+	Cursor  CursorShape // resolved mouse cursor shape (outside SurfacesHash)
 
 	NextFrameRequested bool
+	NextFrameDelay     time.Duration
 	FrameHasChanges    bool
 
 	// SurfacesHash is the content hash of this frame's surface list (what
@@ -306,6 +344,22 @@ func RunFrameFnLocked(frameFn FrameFn) FrameOutputData {
 		ui.anyTabAfter = false
 		ui.anyAccess = false
 		if pass == 0 {
+			// Normalize Shift+vertical wheel into horizontal scroll when no
+			// other modifier is held and the horizontal delta is zero. This
+			// leaves OS/browser pre-translated Shift+Wheel (macOS discrete
+			// wheel, Chrome) and 2D diagonal trackpad gestures untouched.
+			mods := ui.Host.Input.Modifiers
+			if mods&ModShift != 0 && mods&(ModCtrl|ModCmd|ModAlt|ModSuper) == 0 {
+				if ui.Host.FrameInput.Scroll[0] == 0 && ui.Host.FrameInput.Scroll[1] != 0 {
+					ui.Host.FrameInput.Scroll[0] = ui.Host.FrameInput.Scroll[1]
+					ui.Host.FrameInput.Scroll[1] = 0
+				}
+				if ui.Host.FrameInput.ScrollDirect[0] == 0 && ui.Host.FrameInput.ScrollDirect[1] != 0 {
+					ui.Host.FrameInput.ScrollDirect[0] = ui.Host.FrameInput.ScrollDirect[1]
+					ui.Host.FrameInput.ScrollDirect[1] = 0
+				}
+			}
+			reconcileTouchTrackingLocked()
 			hadInput = frameHasTransientInput()
 		}
 
@@ -316,6 +370,10 @@ func RunFrameFnLocked(frameFn FrameFn) FrameOutputData {
 		ui.nextAccess = AccessAttrs{}
 		// Earn-its-keep: must be re-asserted by TextInput / app each pass.
 		ui.Host.WantsKeyboard = false
+		ui.activeContainer = [3]*_Container{}
+		ui.cursorOverride = CursorDefault
+		ui.hasCursorOverride = false
+		ui.pendingWakeDelay = 0
 
 		prevFrameStart := ui.frameStart
 		ui.frameStart = time.Now()
@@ -324,11 +382,11 @@ func RunFrameFnLocked(frameFn FrameFn) FrameOutputData {
 		}
 
 		// click-streak detection (double clicks and beyond): a click close in
-		// time and space to the previous one continues the streak
+		// time and space to the previous one on the same button continues the streak
 		if ui.Host.FrameInput.Mouse.Has(MouseClick) {
 			d := Vec2Sub(ui.Host.Input.MousePoint, ui.lastClickPoint)
 			near := d[0]*d[0]+d[1]*d[1] <= DoubleClickSlop*DoubleClickSlop
-			if near && ui.frameStart.Sub(ui.lastClickTime) <= DoubleClickInterval {
+			if near && ui.Host.Input.MouseButton == ui.lastClickButton && ui.frameStart.Sub(ui.lastClickTime) <= DoubleClickInterval {
 				ui.clickStreak++
 			} else {
 				ui.clickStreak = 1
@@ -336,6 +394,7 @@ func RunFrameFnLocked(frameFn FrameFn) FrameOutputData {
 			ui.Host.FrameInput.ClickCount = ui.clickStreak
 			ui.lastClickTime = ui.frameStart
 			ui.lastClickPoint = ui.Host.Input.MousePoint
+			ui.lastClickButton = ui.Host.Input.MouseButton
 		}
 
 		// Tab cycles the source-order focus ring for whatever is focused
@@ -422,6 +481,7 @@ func RunFrameFnLocked(frameFn FrameFn) FrameOutputData {
 		// surface, then leave Host.WindowSize as the content/client size.
 		frameFn()
 		PopupsHost()
+		restoreUnmountedFocusTraps()
 		DebugPanel()
 		warnLeftoverAccess()
 		for _, cleanup := range frameCleanups {
@@ -432,17 +492,19 @@ func RunFrameFnLocked(frameFn FrameFn) FrameOutputData {
 
 		// ======== begin layout ========
 		// note: "current" is the root container when we arrive here
-		// Root preamble: resolveLayout does these per child from the parent's
-		// loop; the root has no parent (and is never animated).
+		// Pre-animation outside sizing runs across the whole tree (including
+		// AspectRatio unwind reflows) before resolveLayout animates and places
+		// boxes; root preamble commits the root's own pre-animation target.
+		resolveTreeSizesFromOutside(ui.current)
 		commitLayoutSizeAndDetectStale(ui.current)
-		resolveSizesFromOutside(ui.current)
 		// Clip to the root's layout size, not Host.WindowSize: with CSD those
 		// differ (root = surface, WindowSize = content below the titlebar).
 		resolveLayout(ui.current, Rect{Size: ui.current.resolvedSize})
-		revealFocusedInScrollPorts()
+		revealScrollPorts(pass)
 
 		// ======== begin rendering surfaces ========
 		g.ResetSlice(&ui.hoverables)
+		ui.hasActivePopup = false
 		g.ResetSlice(&ui.focusables)
 		if ui.anyFocusable {
 			collectFocusables(ui.current)
@@ -465,6 +527,9 @@ func RunFrameFnLocked(frameFn FrameFn) FrameOutputData {
 			clear(ui.surfaces) // Drop glyph-data references before reusing the frame buffer.
 			g.ResetSlice(&ui.surfaces)
 			g.ResetSlice(&ui.glyphRuns)
+			clear(ui.offscreenGlyphData)
+			g.ResetSlice(&ui.offscreenGlyphData)
+			g.ResetSlice(&ui.offscreenGlyphKeys)
 		}
 		ui.accessPaintOrder = 0
 		collectFrameArtifacts(ui.current, Rect{Size: ui.current.resolvedSize}, finalPass)
@@ -496,6 +561,7 @@ func RunFrameFnLocked(frameFn FrameFn) FrameOutputData {
 			break
 		}
 	}
+	ui.pendingReveals = ui.pendingReveals[:0]
 
 	// Prune identity nodes whose key wasn't claimed for a few frames —
 	// AFTER the final pass, so a forward-referenced key that was built
@@ -519,14 +585,12 @@ func RunFrameFnLocked(frameFn FrameFn) FrameOutputData {
 	output.ContainerBuilt = ui.ContainerBuilt
 
 	if ui.Host.GlyphCacheBudgetBytes > 0 {
-		output.GlyphsAdded, output.GlyphsEvicted = updateGlyphCache(ui.surfaces, ui.glyphRuns)
+		output.GlyphsAdded, output.GlyphsEvicted = updateGlyphCacheWithOffscreen(ui.surfaces, ui.glyphRuns, ui.offscreenGlyphData, ui.offscreenGlyphKeys)
 	}
 
 	// Shape + raster are done. File-backed faces unused for
 	// parsedFontIdleFrames can drop; shape and glyph caches still draw.
-	if unloadFileBackedParsedFonts() > 0 {
-		runtime.GC()
-	}
+	unloadFileBackedParsedFonts()
 
 	var newSurfacesHash = computeSurfacesHash(ui.surfaces, ui.glyphRuns)
 	output.SurfacesHash = newSurfacesHash
@@ -539,6 +603,22 @@ func RunFrameFnLocked(frameFn FrameFn) FrameOutputData {
 	// were). Then idle unless something else asked. Same for OS input and
 	// drive injects.
 	output.NextFrameRequested = anyRequested || output.FrameHasChanges || pending || hadInput
+	output.NextFrameDelay = ui.pendingWakeDelay
+	if ui.pendingWakeDelay > 0 && !output.NextFrameRequested && !ui.Host.HeadlessRender {
+		gen := ui.wakeGen.Add(1)
+		if ui.wakeTimer != nil {
+			ui.wakeTimer.Stop()
+		}
+		targetUI := ui
+		ui.wakeTimer = time.AfterFunc(ui.pendingWakeDelay, func() {
+			if targetUI.wakeGen.Load() == gen {
+				targetUI.RequestFrame()
+				wakeBackend()
+			}
+		})
+	} else {
+		cancelWakeTimer(ui)
+	}
 	traceFrameWake(output.FrameHasChanges, anyRequested, pending)
 	ui.surfaceHash = newSurfacesHash
 
@@ -547,6 +627,7 @@ func RunFrameFnLocked(frameFn FrameFn) FrameOutputData {
 	output.Copy = ui.Host.Copy
 	output.Paste = ui.Host.Paste
 	output.OpenURL = ui.Host.OpenURL
+	output.Cursor = resolveFrameCursor()
 	ui.lastCopy = ui.Host.Copy
 	ui.Host.Copy = ""
 	ui.Host.Paste = false
@@ -639,24 +720,60 @@ const (
 	ClipPop
 )
 
+type BorderStyle uint8
+
+const (
+	BorderSolid BorderStyle = iota
+	BorderDashed
+	BorderDotted
+)
+
+type GradType uint8
+
+const (
+	GradLinear GradType = iota // 0: linear; GradAngle 0 = top-to-bottom (+Y)
+	GradRadial                 // 1: elliptical radial from center + GradOffset to rect edges
+)
+
+type ImageFit uint8
+
+const (
+	ImageFitAuto    ImageFit = iota // 0: preserves legacy ImageScale behavior
+	ImageFitContain                 // uniform scale to fit inside rect, preserving aspect ratio
+	ImageFitCover                   // uniform scale to cover rect, cropping excess
+	ImageFitStretch                 // non-uniform scale to exact rect
+	ImageFitFill                    // non-uniform fill to exact rect (CSS fill semantics)
+)
+
 type Surface struct {
 	Rect    Rect
 	Color1  Vec4
 	Color2  Vec4
 	Corners Vec4 // corner radius
 
-	Stroke     float32 // for borders!
-	ImageId    ImageId
-	ImageScale bool // if set, scales image down to fit surface!
+	Stroke4    Vec4 // per-side border widths (top, right, bottom, left); zero when uniform Stroke applies
+	ImageUV    Rect // normalized [0..1] source crop rect (zero = full image)
+	ImageSlice Vec4 // 9-slice insets (top, right, bottom, left) in source px; zero = disabled
 
-	FontId      FontId
-	GlyphId     GlyphId
+	GradOffset  Vec2 // normalized center offset from (0.5, 0.5) for GradRadial
+	ImageAlign  Vec2 // offset from center (-0.5..+0.5) for Contain/Cover (0,0 = centered)
 	GlyphOffset Vec2
 
-	Clip ClipStackOp
-
+	GradAngle       float32 // radians clockwise from +Y (0 = top->bottom, pi/2 = left->right)
+	Stroke          float32 // uniform border width (or max(Stroke4) when asymmetric)
+	ImageSliceScale float32 // source pixels per logical pt for 9-slice (0 -> 1.0)
+	ImageId         ImageId
+	FontId          FontId
+	GlyphId         GlyphId
 	Transparency    float32
-	PopTransparency bool
+
+	// Pack 1-byte visual flags contiguously (4 bytes) to avoid padding gaps in surface hashing.
+	GradType    GradType
+	BorderStyle BorderStyle
+	ImageFit    ImageFit
+	ImageScale  bool // legacy height-fit flag when ImageFit == ImageFitAuto
+
+	Clip ClipStackOp
 
 	// GlyphRunCount is the number of text glyphs. With GlyphData set, it is
 	// GlyphData.Len(), Rect.Origin places the line, and nonzero Color1 overrides
@@ -665,10 +782,7 @@ type Surface struct {
 	GlyphRunFirst int32
 	GlyphRunCount int32
 
-	// applies to both image and glyph
-	// ContentScale float32
-
-	// TODO: image, glyph, shape (vector)
+	PopTransparency bool
 
 	// GlyphData owns immutable line-relative geometry. Keep this pointer last:
 	// surface hashing reads the pointer-free prefix and its cached content hash.
@@ -772,8 +886,30 @@ const (
 )
 
 type Border struct {
-	BorderColor Vec4
-	BorderWidth f32
+	BorderColor  Vec4
+	BorderWidth  f32         // uniform shorthand (kept for struct literals & RenderData compat)
+	BorderWidths Vec4        // top, right, bottom, left; zero when uniform BorderWidth is used
+	BorderStyle  BorderStyle // BorderSolid (0), BorderDashed (1), BorderDotted (2)
+}
+
+func resolveBorderWidths(b Border) Vec4 {
+	if b.BorderWidths != (Vec4{}) {
+		return b.BorderWidths
+	}
+	if b.BorderWidth > 0 {
+		return N4(b.BorderWidth)
+	}
+	return Vec4{}
+}
+
+func effectiveBorderWidths(b Border) (t, r, bot, l float32, any bool) {
+	w := resolveBorderWidths(b)
+	t = max(float32(0), w[0])
+	r = max(float32(0), w[1])
+	bot = max(float32(0), w[2])
+	l = max(float32(0), w[3])
+	any = t > 0 || r > 0 || bot > 0 || l > 0
+	return
 }
 
 type Alignment int
@@ -784,28 +920,97 @@ const (
 	AlignStart
 	AlignMiddle
 	AlignEnd
+	AlignSpaceBetween
+	AlignSpaceAround
+	AlignSpaceEvenly
 )
 
-// alignFactor is the leftover-space multiplier for each Alignment: start
-// and unset take none, middle takes half, end takes all. alignF masks the
-// index so an out-of-range Alignment behaves as start.
-var alignFactor = [4]float32{
-	AlignUnset:  0,
-	AlignStart:  0,
-	AlignMiddle: 0.5,
-	AlignEnd:    1,
+// alignFactor is the leftover-space multiplier for single-item alignment (and
+// fallback when a space-* alignment is used on a single item or text run).
+var alignFactor = [7]float32{
+	AlignUnset:        0,
+	AlignStart:        0,
+	AlignMiddle:       0.5,
+	AlignEnd:          1,
+	AlignSpaceBetween: 0,
+	AlignSpaceAround:  0.5,
+	AlignSpaceEvenly:  0.5,
 }
 
 func alignF(a Alignment) float32 {
-	return alignFactor[uint(a)&3]
+	if uint(a) < uint(len(alignFactor)) {
+		return alignFactor[a]
+	}
+	return 0
 }
+
+// distributeSpace computes the leading offset and extra inter-item gap for
+// aligning count items occupying content within avail.
+func distributeSpace(align Alignment, avail, content float32, count int) (lead, between float32) {
+	extra := avail - content
+	switch align {
+	case AlignSpaceBetween:
+		if count <= 1 || extra <= 0 {
+			return 0, 0
+		}
+		return 0, extra / float32(count-1)
+	case AlignSpaceAround:
+		if count <= 0 || extra <= 0 {
+			return max(float32(0), extra) * 0.5, 0
+		}
+		step := extra / float32(count)
+		return step * 0.5, step
+	case AlignSpaceEvenly:
+		if count <= 0 || extra <= 0 {
+			return max(float32(0), extra) * 0.5, 0
+		}
+		step := extra / float32(count+1)
+		return step, step
+	default:
+		return extra * alignF(align), 0
+	}
+}
+
+// TrackKind selects how a 2D grid column track determines its width.
+type TrackKind uint8
+
+const (
+	TrackKindAuto  TrackKind = iota // sizes to widest content in column
+	TrackKindFixed                  // exact logical pixel width (Value)
+	TrackKindFr                     // fractional share of remaining width (Value = weight)
+)
+
+// Track defines a single column track for GridTracks.
+type Track struct {
+	Kind  TrackKind
+	Value float32
+}
+
+// FloatAnchor selects which edge or corner of the parent container a floating
+// child's Float offset is measured from. The zero value (FloatAnchorTopLeft)
+// preserves Float(x, y) top-left behavior.
+type FloatAnchor uint8
+
+const (
+	FloatAnchorTopLeft FloatAnchor = iota
+	FloatAnchorTopRight
+	FloatAnchorBottomLeft
+	FloatAnchorBottomRight
+	FloatAnchorTopCenter
+	FloatAnchorBottomCenter
+	FloatAnchorLeftCenter
+	FloatAnchorRightCenter
+	FloatAnchorCenter
+)
 
 type AttrSet struct {
 
 	// padding order is: top right bottom left
 	Padding Vec4
 
-	Gap float32
+	Gap         float32
+	CrossGap    float32
+	crossGapSet bool // distinguishes explicit CrossGap(0) from unset (falls back to Gap)
 
 	// 0 means opaque, 1 means transperant (opacity = 1)
 	// using this instead of opacity because the zero value is the good default
@@ -815,16 +1020,39 @@ type AttrSet struct {
 	CrossAlign Alignment
 
 	// properties for self with respect to parent!
-	Grow      float32
-	SelfAlign Alignment // override the parent's cross-align setting
+	Grow        float32
+	Shrink      float32 // opt-in flex-shrink weight (default 0: never shrink)
+	AspectRatio float32 // width / height ratio (> 0); <= 0 or non-finite ignored
+	SelfAlign   Alignment // override the parent's cross-align setting
+
+	// 2D Grid layout (parent: GridCols / GridTracks; child: ColSpan)
+	GridCols   int     // > 0: uniform N x TrackFr(1) columns
+	GridTracks []Track // non-empty: explicit track definitions (overrides GridCols)
+	ColSpan    int     // grid child column span (<= 1 means 1; clamped to column count)
 
 	MinSize Vec2
 	MaxSize Vec2
 
-	Float Vec2
+	Float       Vec2
+	FloatAnchor FloatAnchor
+	Offset      Vec2 // in-flow visual/hit-test shift applied after packing (CSS relative)
+
+	// Sticky positioning (bitmask of 1<<PAD_TOP/RIGHT/BOTTOM/LEFT + edge insets)
+	StickyMask  uint8
+	StickyInset Vec4
 
 	Background Vec4
 	Gradient   Vec4 // diff applied to background
+	GradOffset Vec2 // normalized center offset from (0.5, 0.5) for GradRadial
+	GradAngle  f32  // radians clockwise from +Y (0 = top->bottom, pi/2 = left->right)
+	GradType   GradType
+
+	Image           ImageId
+	ImageUV         Rect // normalized [0..1] crop (zero = full)
+	ImageSlice      Vec4 // 9-slice insets (top, right, bottom, left) in source px
+	ImageSliceScale f32  // source px per logical pt (0 -> 1)
+	ImageAlign      Vec2 // offset from center (-0.5..+0.5)
+	ImageFit        ImageFit
 
 	Border
 
@@ -841,9 +1069,12 @@ type AttrSet struct {
 	Floats       bool
 	// size is not determined by content but by size constraints, flex growth, and cross axis expansion
 	ExtrinsicSize bool
+	// per-axis extrinsic flags (0 = width, 1 = height); ExtrinsicSize enables both
+	ExtrinsicAxis [2]bool
 
 	// z-index
-	Z f32
+	Z    f32
+	zSet bool // explicit Z / Behind / InFront; lets Sticky default Z=1 without clobbering Z(0)
 
 	// Event things
 	ClickThrough bool
@@ -852,6 +1083,12 @@ type AttrSet struct {
 	// role as animationsSet for YesAnimate), so a hit-testable card can sit
 	// inside a ClickThrough overlay.
 	clickThroughSet bool
+	// SecondaryTarget marks this container as handling secondary (right-click)
+	// clicks so web backends suppress the native browser context menu over it.
+	// Does not cascade to children.
+	SecondaryTarget bool
+	Cursor          CursorShape
+	cursorSet       bool
 	Focusable       bool // items that can receive focus via clicking or tab-cycling
 	AcceptTab       bool // plain Tab belongs to the focused control; Shift+Tab still cycles
 	FocusTrap       bool // this container wants to be a focus trap (only for modals)
@@ -887,10 +1124,44 @@ type AttrSet struct {
 	TextStyle TextStyleAttrs
 }
 
+func (a *AttrSet) isExtrinsic(axis int) bool {
+	return a.ExtrinsicSize || a.ExtrinsicAxis[axis]
+}
+
+func (a *AttrSet) effectiveCrossGap() float32 {
+	if a.crossGapSet || a.CrossGap > 0 {
+		return a.CrossGap
+	}
+	return a.Gap
+}
+
+func (a *AttrSet) isGrid() bool {
+	return a.GridCols > 0 || len(a.GridTracks) > 0
+}
+
+func (a *AttrSet) gridColCount() int {
+	if len(a.GridTracks) > 0 {
+		return len(a.GridTracks)
+	}
+	if a.GridCols > 0 {
+		return a.GridCols
+	}
+	return 0
+}
+
+func (a *AttrSet) gridTrackAt(idx int) Track {
+	if len(a.GridTracks) > 0 {
+		return a.GridTracks[idx]
+	}
+	return Track{Kind: TrackKindFr, Value: 1}
+}
+
 type Shadow struct {
 	Offset Vec2
 	Blur   f32
 	Alpha  f32
+	Color  Vec4 // HSLA; zero value defaults to black {0, 0, 0, 1} scaled by Alpha
+	Inset  bool // true = inner shadow masked inside container's rounded rect
 }
 
 const PAD_TOP = 0
@@ -936,6 +1207,7 @@ type _Container struct {
 	textRunEm     float32 // max glyph em on the line; the run surface height
 
 	resolvedSize   Vec2
+	insideSize     Vec2 // pre-outside intrinsic size from resolveSizeFromInside (used on AspectRatio unwind reflow)
 	relativeOrigin Vec2
 	resolvedOrigin Vec2
 
@@ -945,17 +1217,36 @@ type _Container struct {
 	// scrollOnInput: ScrollOnInput ran on this container this pass — it is a
 	// scrollport. Focus reveal only pans these, not every Clip.
 	scrollOnInput bool
+	// scrollSet: SetScrollOffset / SetScrollOffsetOf ran on this container
+	// this pass; qualifies it as a Sticky scrollport alongside scrollOnInput.
+	scrollSet bool
+	// fromDismissablePopup: built while draining a dismissable popup callback
+	// (Modal, MenuButton, PopupPanel, ContextMenu — not Toast or Tooltip).
+	fromDismissablePopup bool
 
-	// wrapping info!
-	wrapLines       []_WrapLine
-	anyGrowOrExpand bool // in-flow child with Grow or ExpandAcross; from-outside no-ops otherwise
-	ContentSize     Vec2 // used for scrolling
+	// wrapping & grid info!
+	wrapLines           []_WrapLine
+	gridColWidths       []float32 // pooled column track widths on grid parents
+	gridCol             int       // 0-based starting column assigned to this grid child
+	gridNextCol         int       // open-time cursor for Grid MaxSize[0] cascade
+	preCascadeMaxW      float32   // caller's MaxSize[0] before Grid open-time cascade
+	gridMaxCascaded     bool      // true if MaxSize[0] was written by Grid open-time cascade
+	packedMaxMain       float32   // outer MaxSize[mainAxis] used during inside-pass pack
+	packedAvail         float32   // inner availMain used during outside-pass Wrap reflow
+	hasPackedAvail      bool      // true once outside-pass Wrap reflow packed against packedAvail
+	anyFlexOrAspect     bool      // in-flow child with Grow/ExpandAcross/Shrink/AspectRatio, or parent isGrid
+	hasReflowDescendant bool      // this container or any descendant has AspectRatio or Wrap reflow
+	ContentSize         Vec2      // used for scrolling
 
 	access        AccessAttrs
 	accessSet     bool
 	accessText    string
 	accessActions AccessActionKind
 	accessOrder   int
+
+	spanHovered any
+	spanClicked any
+	spanStamped bool
 
 	parent   *_Container
 	children []*_Container
@@ -986,7 +1277,8 @@ type paintRect struct {
 type _WrapLine struct {
 	size Vec2
 	// slice into the parent container's children
-	start, end int
+	start, end  int
+	inFlowCount int
 }
 
 // RenderData is last-pass layout committed onto the identity node: resolved
@@ -1003,6 +1295,7 @@ type RenderData struct {
 	Padding        Vec4
 	Corners        Vec4
 	BorderWidth    f32
+	BorderWidths   Vec4
 	Transparency   float32
 }
 
@@ -1051,20 +1344,33 @@ func ContainerWithKey(key any, attrs AttrSet, builder func()) ContainerId {
 		attrs.ClickThrough = true
 	}
 	// Cross-axis MaxSize cascade: a column's MaxWidth (or a row's MaxHeight)
-	// becomes each child's max on that axis when the child left it unset.
-	// Padding on the parent is peeled off so the child's budget is the
-	// content-box offer. Main-axis max is not cascaded (a wrapping row's
-	// MaxWidth must not cap every button). Opt out with UnsetMaxCross (in
-	// Attrs or ModAttrs — maxCrossUnset blocks cascade like animationsSet).
-	{
+	// clamps each non-fixed child's max downward on that axis. Padding on the
+	// parent is peeled off so the child's budget is the content-box offer.
+	// Fixed axes (Min == Max > 0, e.g. FixWidth inside a horizontal scrollport)
+	// are left alone. Main-axis max is not cascaded (a wrapping row's MaxWidth
+	// must not cap every button). Grid parents cascade the child's column track
+	// budget onto MaxSize[0] so text wraps on frame 1.
+	// Opt out with UnsetMaxCross (in Attrs or ModAttrs — maxCrossUnset blocks
+	// cascade like animationsSet; Attrs(UnsetMaxCross, MaxWidth(N)) keeps N).
+	preCascadeMaxW := attrs.MaxSize[0]
+	gridMaxCascaded := false
+	if ui.current.isGrid() {
+		if !attrs.maxCrossUnset && !axisFixed(&attrs, 0) {
+			if maxW := gridCascadeMaxWidth(ui.current, attrs.ColSpan, attrs.Floats); maxW > 0 {
+				if attrs.MaxSize[0] == 0 || maxW < attrs.MaxSize[0] {
+					attrs.MaxSize[0] = maxW
+					gridMaxCascaded = true
+				}
+			}
+		}
+	} else {
 		_, crossAxis := MainCrossAxes(ui.current.Row)
-		if !attrs.maxCrossUnset && ui.current.MaxSize[crossAxis] > 0 && attrs.MaxSize[crossAxis] == 0 {
+		if !attrs.maxCrossUnset && !axisFixed(&attrs, crossAxis) && ui.current.MaxSize[crossAxis] > 0 {
 			var pad = PadSize(ui.current.Padding)
 			avail := ui.current.MaxSize[crossAxis] - pad[crossAxis]
-			if avail < 0 {
-				avail = 0
+			if avail > 0 && (attrs.MaxSize[crossAxis] == 0 || avail < attrs.MaxSize[crossAxis]) {
+				attrs.MaxSize[crossAxis] = avail
 			}
-			attrs.MaxSize[crossAxis] = avail
 		}
 	}
 	// Text style cascade: wholesale inherit when the child left TextStyle
@@ -1075,12 +1381,23 @@ func ContainerWithKey(key any, attrs AttrSet, builder func()) ContainerId {
 	}
 
 	applyPopupZ(&attrs)
+	applyStickyZ(&attrs)
 
 	ui.containerBuilt++
 	ui.treeCount++
 	var c = newContainer()
 	generic.Append(&ui.current.children, c)
 	c.node = node
+	node.frameContainer = c
+	node.frameContainerNum = ui.FrameNumber
+	c.fromDismissablePopup = ui.inDismissablePopup
+	c.preCascadeMaxW = preCascadeMaxW
+	c.gridMaxCascaded = gridMaxCascaded
+	for b := range ui.active {
+		if ui.active[b] != nil && node == ui.active[b] {
+			ui.activeContainer[b] = c
+		}
+	}
 	c.AttrSet = attrs
 	c.parent = ui.current
 	ui.current = c
@@ -1126,9 +1443,119 @@ func ContainerWithKey(key any, attrs AttrSet, builder func()) ContainerId {
 
 	resolveSizeFromInside(c)
 
+	// Advance parent grid's open-time column cursor after builder() so
+	// ModAttrs(ColSpan(n)) and ModAttrs(Float(...)) are reflected.
+	if c.parent.isGrid() && !c.Floats {
+		K := c.parent.gridColCount()
+		span := clampSpan(c.ColSpan, K)
+		col := c.parent.gridNextCol
+		if col > 0 && col+span > K {
+			col = 0
+		}
+		c.parent.gridNextCol = (col + span) % K
+	}
+
 	ui.current = c.parent
 	ui.currentIdent = parentIdent
 	return ContainerId(node)
+}
+
+func applyStickyZ(a *AttrSet) {
+	if a.StickyMask != 0 && !a.zSet && a.Z == 0 {
+		a.Z = 1
+	}
+}
+
+func clampSpan(span, cols int) int {
+	if span <= 1 {
+		return 1
+	}
+	if span > cols {
+		return cols
+	}
+	return span
+}
+
+// gridCascadeMaxWidth returns the open-time MaxSize[0] budget for the next
+// child opening inside grid, or 0 when the slot is unbounded.
+func gridCascadeMaxWidth(grid *_Container, colSpan int, floats bool) float32 {
+	K := grid.gridColCount()
+	if K <= 0 {
+		return 0
+	}
+	colGap := grid.Gap
+	padW := grid.Padding[PAD_LEFT] + grid.Padding[PAD_RIGHT]
+	hasGridMax := grid.MaxSize[0] > 0
+	var availGridMaxW float32
+	if hasGridMax {
+		availGridMaxW = max(float32(0), grid.MaxSize[0]-padW)
+	}
+	if floats {
+		return availGridMaxW
+	}
+	span := clampSpan(colSpan, K)
+	col := grid.gridNextCol
+	if col > 0 && col+span > K {
+		col = 0
+	}
+	// Uniform Grid(cols)
+	if len(grid.GridTracks) == 0 {
+		if !hasGridMax {
+			return 0
+		}
+		perCol := max(float32(0), (availGridMaxW-float32(K-1)*colGap)/float32(K))
+		return perCol*float32(span) + float32(span-1)*colGap
+	}
+	// Explicit GridTracks: if every spanned track is Fixed, its exact width is
+	// known even when the grid itself has no MaxWidth.
+	allFixed := true
+	var sumFixedSpan float32
+	for c := col; c < col+span; c++ {
+		t := grid.gridTrackAt(c)
+		if t.Kind != TrackKindFixed {
+			allFixed = false
+			break
+		}
+		sumFixedSpan += t.Value
+	}
+	if allFixed {
+		return sumFixedSpan + float32(span-1)*colGap
+	}
+	if !hasGridMax {
+		return 0
+	}
+	// When no TrackAuto exists, all Fr track widths are known exactly from
+	// availGridMaxW minus Fixed tracks and column gaps.
+	hasAuto := false
+	var totalFixed, totalFr, fixedOutside float32
+	for c := range K {
+		t := grid.gridTrackAt(c)
+		switch t.Kind {
+		case TrackKindAuto:
+			hasAuto = true
+		case TrackKindFixed:
+			totalFixed += t.Value
+			if c < col || c >= col+span {
+				fixedOutside += t.Value
+			}
+		case TrackKindFr:
+			totalFr += t.Value
+		}
+	}
+	if !hasAuto {
+		rem := max(float32(0), availGridMaxW-float32(K-1)*colGap-totalFixed)
+		w := float32(span-1) * colGap
+		for c := col; c < col+span; c++ {
+			t := grid.gridTrackAt(c)
+			if t.Kind == TrackKindFixed {
+				w += t.Value
+			} else if t.Kind == TrackKindFr && totalFr > 0 {
+				w += rem * (t.Value / totalFr)
+			}
+		}
+		return w
+	}
+	return max(float32(0), availGridMaxW-fixedOutside-float32(K-span)*colGap)
 }
 
 // small helper to make code look cleaner
@@ -1160,10 +1587,33 @@ func ModAttrs(fns ...func(*AttrSet)) {
 	if len(ui.current.children) > 0 {
 		panic("ATTRS SHOULD BE CHANGED **BEFORE** ADD CHILD ELEMENTS!")
 	}
+	prevMaxW := ui.current.MaxSize[0]
+	prevSpan := ui.current.ColSpan
+	prevFloats := ui.current.Floats
 	for _, fn := range fns {
 		fn(&ui.current.AttrSet)
 	}
+	if ui.current.MaxSize[0] != prevMaxW {
+		ui.current.preCascadeMaxW = ui.current.MaxSize[0]
+		ui.current.gridMaxCascaded = false
+	} else if ui.current.parent != nil && ui.current.parent.isGrid() &&
+		!ui.current.maxCrossUnset &&
+		(ui.current.ColSpan != prevSpan || ui.current.Floats != prevFloats) {
+		baseMax := ui.current.preCascadeMaxW
+		fixed := ui.current.MinSize[0] > 0 && baseMax == ui.current.MinSize[0]
+		if !fixed {
+			maxW := gridCascadeMaxWidth(ui.current.parent, ui.current.ColSpan, ui.current.Floats)
+			if maxW > 0 && (baseMax == 0 || maxW < baseMax) {
+				ui.current.MaxSize[0] = maxW
+				ui.current.gridMaxCascaded = true
+			} else {
+				ui.current.MaxSize[0] = baseMax
+				ui.current.gridMaxCascaded = false
+			}
+		}
+	}
 	applyPopupZ(&ui.current.AttrSet)
+	applyStickyZ(&ui.current.AttrSet)
 	if ui.current.Focusable {
 		ui.anyFocusable = true
 	}
@@ -1263,23 +1713,50 @@ func InputEpoch() int64 {
 // no content yet (a list rebuilt on tab switch).
 func SetScrollOffset(offset Vec2) {
 	ui.current.ScrollOffset = offset
+	ui.current.scrollSet = true
 }
 
-// PressAction reports a completed click gesture on the current container: it
-// becomes active on mouse-down while hovered and returns true when the button is
-// released while still hovered — the standard button behavior.
+// SetScrollOffsetOf updates the scroll offset of the container identified by
+// id. When called during a frame after id has already been built, it updates
+// that live container's ScrollOffset before resolveLayout runs (zero-lag
+// same-frame sync, e.g. sticky table header synced to its scrolling body).
+func SetScrollOffsetOf(id ContainerId, offset Vec2) {
+	n := resolveIdent(id)
+	if n == nil || n.detached {
+		return
+	}
+	if ui.frameInProgress && n.frameContainer != nil && n.frameContainerNum == ui.FrameNumber {
+		n.frameContainer.ScrollOffset = offset
+		n.frameContainer.scrollSet = true
+	}
+	n.scrollOffset = offset
+}
+
+// PressAction reports a completed primary-button click gesture on the current
+// container: it becomes active on primary mouse-down while hovered and returns
+// true when the primary button is released while still hovered.
 func PressAction() bool {
+	return PressActionButton(MousePrimary)
+}
+
+// PressActionButton reports a completed click gesture for mouse button btn on
+// the current container. Each button tracks its own independent capture slot so
+// a secondary click does not disturb an in-progress primary drag.
+func PressActionButton(btn MouseButton) bool {
+	if !validMouseButton(btn) {
+		return false
+	}
+	if btn == MouseSecondary {
+		ui.current.SecondaryTarget = true
+	}
 	var action bool
 	mouse := ui.Host.FrameInput.Mouse
-	if IsHovered() {
-		if mouse.Has(MouseClick) {
-			// action = true
-			setActive()
+	if ui.Host.Input.MouseButton == btn {
+		if IsHovered() && mouse.Has(MouseClick) {
+			setActiveButton(btn)
 		}
-	}
-	if IsActive() {
-		if mouse.Has(MouseRelease) {
-			unsetActive()
+		if IsActiveButton(btn) && mouse.Has(MouseRelease) {
+			unsetActiveButton(btn)
 			action = IsHovered() // if released while over the target!
 		}
 	}
@@ -1289,10 +1766,11 @@ func PressAction() bool {
 	return action
 }
 
-// FocusOnClick takes focus on a pointer press over the current container and
-// clears its ordinary focus indicator. A press elsewhere schedules a blur.
+// FocusOnClick takes focus on a primary pointer press over the current container
+// and clears its ordinary focus indicator. A primary press elsewhere schedules a
+// blur. Secondary/tertiary clicks do not steal or drop keyboard focus.
 func FocusOnClick() {
-	if ui.Host.FrameInput.Mouse.Has(MouseClick) {
+	if ui.Host.FrameInput.Mouse.Has(MouseClick) && ui.Host.Input.MouseButton == MousePrimary {
 		if IsHovered() {
 			focusImmediate()
 		} else if ui.focused == ui.current.node && !IsHovered() {
@@ -1401,17 +1879,16 @@ func commitLayoutSizeAndDetectStale(c *_Container) {
 // origin, size, and animations are final on entry (its parent's loop below
 // assigned and animated them; the root's are fixed by the caller) — it
 // resolves the screen rect against the clip chain, clamps the scroll offset,
-// positions the children, and commits render data. Per child, order is
-// load-bearing:
+// positions the children, and commits render data. Outside sizing has already
+// run across the whole tree in resolveTreeSizesFromOutside. Per child, order
+// is load-bearing:
 //
 //  1. commit the pre-animation layout target (settle detection must compare
 //     animation-independent targets),
-//  2. size the child's children from outside (growth budgets read the
-//     child's pre-animation box),
-//  3. packing math against pre-animation child sizes,
-//  4. the animate block eases presented values,
-//  5. resolvedOrigin from the post-animation relativeOrigin, then recurse:
-//     the subtree lays out against the presented rect.
+//  2. packing math (flex/wrap/grid + Offset) against pre-animation child sizes,
+//  3. the animate block eases presented values,
+//  4. resolvedOrigin from post-animation relativeOrigin + Sticky clamp (zero
+//     scroll lag), then recurse against the presented rect.
 func resolveLayout(container *_Container, clipRect Rect) {
 	// The screen rect is the resolved rect punched through the ancestor clip
 	// chain — what the container actually shows through. Children clip to it
@@ -1441,8 +1918,6 @@ func resolveLayout(container *_Container, clipRect Rect) {
 	}
 
 	if len(container.children) > 0 {
-		mainAxis, crossAxis := MainCrossAxes(container.Row)
-
 		var paddingSize Vec2
 		paddingSize[0] = container.Padding[PAD_LEFT] + container.Padding[PAD_RIGHT]
 		paddingSize[1] = container.Padding[PAD_TOP] + container.Padding[PAD_BOTTOM]
@@ -1455,101 +1930,105 @@ func resolveLayout(container *_Container, clipRect Rect) {
 
 		nextLineOrigin = Vec2Sub(nextLineOrigin, container.ScrollOffset)
 
-		// cross alignment works on two levels: first we apply it to the wrap lines, then we apply it inside each wrap line!
-		nextLineOrigin[crossAxis] += (availableSize[crossAxis] - container.ContentSize[crossAxis]) * alignF(container.CrossAlign)
+		if container.isGrid() {
+			K := container.gridColCount()
+			colW := container.gridColWidths
+			colGap := container.Gap
+			rowGap := container.effectiveCrossGap()
+			totalTrackW := container.ContentSize[0]
 
-		for i := range container.wrapLines {
-			nextItemOrigin := nextLineOrigin
-			wrapLine := &container.wrapLines[i]
-			crossSize := wrapLine.size[crossAxis]
+			rowLead, rowExtraGap := distributeSpace(container.CrossAlign, availableSize[1], container.ContentSize[1], len(container.wrapLines))
+			colLead, colExtraGap := distributeSpace(container.MainAlign, availableSize[0], totalTrackW, K)
 
-			nextItemOrigin[mainAxis] += (availableSize[mainAxis] - wrapLine.size[mainAxis]) * alignF(container.MainAlign)
-
-			// Floating children do not participate in main-axis packing or gaps
-			// (see resolveSizesFromInside: inFlowOnLine). Origins still walk the
-			// full child index range so floats can sit between in-flow siblings.
-
-			for j := wrapLine.start; j < wrapLine.end; j++ {
-				child := container.children[j]
-
-				// Pre-animation bookkeeping (steps 1–2): target commit and the
-				// child's own from-outside sizing, both before the animate block
-				// eases child.resolvedSize below.
-				commitLayoutSizeAndDetectStale(child)
-				resolveSizesFromOutside(child)
-
-				// floating items are positioned by their designated floating position!
-				if child.Floats {
-					child.relativeOrigin = child.Float
-				} else {
-					child.relativeOrigin = nextItemOrigin
-					crossAlign := container.CrossAlign
-					if child.SelfAlign != AlignUnset {
-						crossAlign = child.SelfAlign
-					}
-					childCrossSize := child.resolvedSize[crossAxis]
-					child.relativeOrigin[crossAxis] += max(0, crossSize-childCrossSize) * alignF(crossAlign)
-					nextItemOrigin[mainAxis] += child.resolvedSize[mainAxis] + container.Gap
-				}
-
-				// :animate: :apply-animations:
-				// bornFrame gate: a node born during this RunFrameFn call has
-				// never been presented — its only previous data is a discarded
-				// settle pass, laid out from unanswered geometry queries.
-				// Animating from that (at the settle pass's ~zero timeDelta)
-				// would freeze the node at the wrong rect; snap it instead.
-				// Nodes that predate the call animate normally: pass 1 already
-				// advanced them by the real timeDelta, and the settle pass's
-				// ~zero rate simply holds that value.
-				//
-				// Channel selection: child.Animations enable bits (see AnimFlags).
-				// resolvedOrigin is not animated — it is recomputed from the
-				// parent's origin + relativeOrigin below.
-				if child.Animations != 0 {
-					prev, ok := child.node.prevRenderData()
-					if ok && child.node.bornFrame < ui.runFirstFrame {
-						var rate = min(1, ui.timeDelta*20)
-						var distCutoff float32 = 1
-						var clrCutoff float32 = 0.01
-						af := child.Animations
-						if af&AnimSize != 0 {
-							animateVec2From(&child.resolvedSize, prev.ResolvedSize, rate, distCutoff)
-						}
-						if af&AnimPos != 0 {
-							animateVec2From(&child.relativeOrigin, prev.RelativeOrigin, rate, distCutoff)
-						}
-						if af&AnimPad != 0 {
-							animateVec4From(&child.Padding, prev.Padding, rate, distCutoff)
-						}
-						if af&AnimCorners != 0 {
-							animateVec4From(&child.Corners, prev.Corners, rate, distCutoff)
-						}
-						if af&AnimBorder != 0 {
-							animateFrom(&child.BorderWidth, prev.BorderWidth, rate, distCutoff)
-						}
-						if af&AnimAlpha != 0 {
-							animateFrom(&child.Transparency, prev.Transparency, rate, clrCutoff)
-						}
-						// Color channels (Background / Gradient / BorderColor) remain
-						// off until someone needs them; add AnimColor then.
-					}
-				}
-
-				// Apply the relative origin **after** animations, before
-				// recursing (the recursion positions the subtree against it).
-				// This used to be a loop recomputing EVERY sibling's origin per
-				// child — O(n²) in children, the dominant cost of wide frames —
-				// and since each child's own iteration assigns its final value
-				// before its subtree recursion, assigning only the current
-				// child is behavior-identical. (It also makes explicit that the
-				// resolvedOrigin animation above is dead: overwritten here.)
-				child.resolvedOrigin = Vec2Add(container.resolvedOrigin, child.relativeOrigin)
-
-				resolveLayout(child, nextClipRect)
+			var colXBuf [16]float32
+			var colX []float32
+			if K <= len(colXBuf) {
+				colX = colXBuf[:K]
+			} else {
+				colX = make([]float32, K)
+			}
+			var cxAcc float32
+			for c := range K {
+				colX[c] = cxAcc
+				cxAcc += colW[c] + colGap + colExtraGap
 			}
 
-			// wrap lines are traversed on the cross axis
-			nextLineOrigin[crossAxis] += wrapLine.size[crossAxis] + container.Gap
+			nextLineOrigin[1] += rowLead
+			for i := range container.wrapLines {
+				wrapLine := &container.wrapLines[i]
+				rowH := wrapLine.size[1]
+				for j := wrapLine.start; j < wrapLine.end; j++ {
+					child := container.children[j]
+					commitLayoutSizeAndDetectStale(child)
+
+					if child.Floats {
+						child.relativeOrigin = resolveFloatOrigin(container.resolvedSize, child.resolvedSize, child.FloatAnchor, child.Float)
+					} else {
+						col := child.gridCol
+						span := clampSpan(child.ColSpan, K)
+						cellW := float32(span-1) * (colGap + colExtraGap)
+						for c := col; c < col+span; c++ {
+							cellW += colW[c]
+						}
+						cx := nextLineOrigin[0] + colLead + colX[col]
+						crossAlign := container.CrossAlign
+						if child.SelfAlign != AlignUnset {
+							crossAlign = child.SelfAlign
+						}
+						child.relativeOrigin[0] = cx + max(float32(0), cellW-child.resolvedSize[0])*alignF(container.MainAlign)
+						child.relativeOrigin[1] = nextLineOrigin[1] + max(float32(0), rowH-child.resolvedSize[1])*alignF(crossAlign)
+					}
+
+					finishChildLayout(container, child, nextClipRect)
+				}
+				nextLineOrigin[1] += rowH + rowGap + rowExtraGap
+			}
+		} else {
+			mainAxis, crossAxis := MainCrossAxes(container.Row)
+			crossGap := container.effectiveCrossGap()
+
+			// cross alignment works on two levels: first we apply it to the wrap lines, then we apply it inside each wrap line!
+			lineLead, lineExtraGap := distributeSpace(container.CrossAlign, availableSize[crossAxis], container.ContentSize[crossAxis], len(container.wrapLines))
+			nextLineOrigin[crossAxis] += lineLead
+
+			for i := range container.wrapLines {
+				nextItemOrigin := nextLineOrigin
+				wrapLine := &container.wrapLines[i]
+				crossSize := wrapLine.size[crossAxis]
+
+				itemLead, itemExtraGap := distributeSpace(container.MainAlign, availableSize[mainAxis], wrapLine.size[mainAxis], wrapLine.inFlowCount)
+				nextItemOrigin[mainAxis] += itemLead
+
+				// Floating children do not participate in main-axis packing or gaps
+				// (see resolveSizeFromInside: inFlowOnLine). Origins still walk the
+				// full child index range so floats can sit between in-flow siblings.
+				for j := wrapLine.start; j < wrapLine.end; j++ {
+					child := container.children[j]
+
+					// Pre-animation bookkeeping: target commit before the animate
+					// block eases child.resolvedSize.
+					commitLayoutSizeAndDetectStale(child)
+
+					// floating items are positioned by their designated floating position!
+					if child.Floats {
+						child.relativeOrigin = resolveFloatOrigin(container.resolvedSize, child.resolvedSize, child.FloatAnchor, child.Float)
+					} else {
+						child.relativeOrigin = nextItemOrigin
+						crossAlign := container.CrossAlign
+						if child.SelfAlign != AlignUnset {
+							crossAlign = child.SelfAlign
+						}
+						childCrossSize := child.resolvedSize[crossAxis]
+						child.relativeOrigin[crossAxis] += max(0, crossSize-childCrossSize) * alignF(crossAlign)
+						nextItemOrigin[mainAxis] += child.resolvedSize[mainAxis] + container.Gap + itemExtraGap
+					}
+
+					finishChildLayout(container, child, nextClipRect)
+				}
+
+				// wrap lines are traversed on the cross axis
+				nextLineOrigin[crossAxis] += wrapLine.size[crossAxis] + crossGap + lineExtraGap
+			}
 		}
 	}
 
@@ -1562,6 +2041,7 @@ func resolveLayout(container *_Container, clipRect Rect) {
 		Padding:        container.Padding,
 		Corners:        container.Corners,
 		BorderWidth:    container.BorderWidth,
+		BorderWidths:   resolveBorderWidths(container.Border),
 		Transparency:   container.Transparency,
 	}
 	if container.node.rdFrame != ui.FrameNumber-1 {
@@ -1570,6 +2050,177 @@ func resolveLayout(container *_Container, clipRect Rect) {
 	container.node.rd = rd
 	container.node.rdFrame = ui.FrameNumber
 	container.node.scrollOffset = container.ScrollOffset
+}
+
+func resolveFloatOrigin(parentSize, childSize Vec2, anchor FloatAnchor, inset Vec2) Vec2 {
+	switch anchor {
+	case FloatAnchorTopRight:
+		return Vec2{parentSize[0] - childSize[0] - inset[0], inset[1]}
+	case FloatAnchorBottomLeft:
+		return Vec2{inset[0], parentSize[1] - childSize[1] - inset[1]}
+	case FloatAnchorBottomRight:
+		return Vec2{parentSize[0] - childSize[0] - inset[0], parentSize[1] - childSize[1] - inset[1]}
+	case FloatAnchorTopCenter:
+		return Vec2{(parentSize[0]-childSize[0])*0.5 + inset[0], inset[1]}
+	case FloatAnchorBottomCenter:
+		return Vec2{(parentSize[0]-childSize[0])*0.5 + inset[0], parentSize[1] - childSize[1] - inset[1]}
+	case FloatAnchorLeftCenter:
+		return Vec2{inset[0], (parentSize[1]-childSize[1])*0.5 + inset[1]}
+	case FloatAnchorRightCenter:
+		return Vec2{parentSize[0] - childSize[0] - inset[0], (parentSize[1]-childSize[1])*0.5 + inset[1]}
+	case FloatAnchorCenter:
+		return Vec2{(parentSize[0]-childSize[0])*0.5 + inset[0], (parentSize[1]-childSize[1])*0.5 + inset[1]}
+	default:
+		return inset
+	}
+}
+
+func finishChildLayout(container, child *_Container, nextClipRect Rect) {
+	// In-flow relative Offset shifts visual/hit-test origin before AnimPos.
+	if child.Offset != (Vec2{}) {
+		child.relativeOrigin = Vec2Add(child.relativeOrigin, child.Offset)
+	}
+
+	// :animate: :apply-animations:
+	// bornFrame gate: a node born during this RunFrameFn call has never been
+	// presented — its only previous data is a discarded settle pass, laid out
+	// from unanswered geometry queries. Animating from that (at the settle
+	// pass's ~zero timeDelta) would freeze the node at the wrong rect; snap it
+	// instead. Nodes that predate the call animate normally: pass 1 already
+	// advanced them by the real timeDelta, and the settle pass's ~zero rate
+	// simply holds that value.
+	//
+	// Channel selection: child.Animations enable bits (see AnimFlags).
+	// resolvedOrigin is not animated — it is recomputed from the parent's
+	// origin + relativeOrigin below.
+	if child.Animations != 0 {
+		prev, ok := child.node.prevRenderData()
+		if ok && child.node.bornFrame < ui.runFirstFrame {
+			var rate = min(1, ui.timeDelta*20)
+			var distCutoff float32 = 1
+			var clrCutoff float32 = 0.01
+			af := child.Animations
+			if af&AnimSize != 0 {
+				animateVec2From(&child.resolvedSize, prev.ResolvedSize, rate, distCutoff)
+			}
+			if af&AnimPos != 0 {
+				animateVec2From(&child.relativeOrigin, prev.RelativeOrigin, rate, distCutoff)
+			}
+			if af&AnimPad != 0 {
+				animateVec4From(&child.Padding, prev.Padding, rate, distCutoff)
+			}
+			if af&AnimCorners != 0 {
+				animateVec4From(&child.Corners, prev.Corners, rate, distCutoff)
+			}
+			if af&AnimBorder != 0 {
+				curW := resolveBorderWidths(child.Border)
+				prevW := prev.BorderWidths
+				if prevW == (Vec4{}) && prev.BorderWidth > 0 {
+					prevW = N4(prev.BorderWidth)
+				}
+				animateVec4From(&curW, prevW, rate, distCutoff)
+				if curW[0] == curW[1] && curW[1] == curW[2] && curW[2] == curW[3] {
+					child.BorderWidth = curW[0]
+					child.BorderWidths = Vec4{}
+				} else {
+					child.BorderWidths = curW
+					child.BorderWidth = 0
+				}
+			}
+			if af&AnimAlpha != 0 {
+				animateFrom(&child.Transparency, prev.Transparency, rate, clrCutoff)
+			}
+			// Color channels (Background / Gradient / BorderColor) remain off
+			// until someone needs them; add AnimColor then.
+		}
+	}
+
+	// Apply the relative origin **after** animations, before recursing (the
+	// recursion positions the subtree against it).
+	child.resolvedOrigin = Vec2Add(container.resolvedOrigin, child.relativeOrigin)
+
+	// Sticky clamping runs after AnimPos directly onto resolvedOrigin so
+	// pinning is instant (zero wheel lag) while relativeOrigin stays un-pinned.
+	if !child.Floats && child.StickyMask != 0 {
+		applySticky(container, child)
+	}
+
+	resolveLayout(child, nextClipRect)
+}
+
+var (
+	stickyPadMin = [2]int{PAD_LEFT, PAD_TOP}
+	stickyPadMax = [2]int{PAD_RIGHT, PAD_BOTTOM}
+)
+
+func canScrollAxis(a *_Container, axis int) bool {
+	if a.ScrollOffset[axis] != 0 {
+		return true
+	}
+	if !a.scrollOnInput && !a.scrollSet {
+		return false
+	}
+	pad := PadSize(a.Padding)
+	avail := a.resolvedSize[axis] - pad[axis]
+	return a.ContentSize[axis] > avail+0.5
+}
+
+func findScrollAncestor(child *_Container, axis int) *_Container {
+	for prev, a := child, child.parent; a != nil; prev, a = a, a.parent {
+		if prev.Floats {
+			continue
+		}
+		if canScrollAxis(a, axis) {
+			return a
+		}
+	}
+	return nil
+}
+
+func applySticky(container, child *_Container) {
+	for a := range 2 {
+		pMin := stickyPadMin[a]
+		pMax := stickyPadMax[a]
+		minBit := uint8(1 << pMin)
+		maxBit := uint8(1 << pMax)
+		if child.StickyMask&(minBit|maxBit) == 0 {
+			continue
+		}
+		scrollAnc := findScrollAncestor(child, a)
+		if scrollAnc == nil {
+			continue
+		}
+		var boundMin, boundMax float32
+		if container == scrollAnc {
+			boundMin = container.resolvedOrigin[a] + container.Padding[pMin] - container.ScrollOffset[a]
+			contentSpan := max(container.ContentSize[a], container.resolvedSize[a]-(container.Padding[pMin]+container.Padding[pMax]))
+			boundMax = boundMin + contentSpan
+		} else {
+			boundMin = container.resolvedOrigin[a] + container.Padding[pMin]
+			boundMax = container.resolvedOrigin[a] + container.resolvedSize[a] - container.Padding[pMax]
+		}
+		viewMin := scrollAnc.resolvedOrigin[a]
+		viewMax := scrollAnc.resolvedOrigin[a] + scrollAnc.resolvedSize[a]
+
+		pos := child.resolvedOrigin[a]
+		childSize := child.resolvedSize[a]
+		if child.StickyMask&minBit != 0 {
+			pos = max(pos, viewMin+child.StickyInset[pMin])
+		}
+		if child.StickyMask&maxBit != 0 {
+			pos = min(pos, viewMax-child.StickyInset[pMax]-childSize)
+		}
+		if child.StickyMask&minBit != 0 {
+			pos = max(pos, viewMin+child.StickyInset[pMin])
+		}
+		maxOrigin := max(boundMin, boundMax-childSize)
+		if pos < boundMin {
+			pos = boundMin
+		} else if pos > maxOrigin {
+			pos = maxOrigin
+		}
+		child.resolvedOrigin[a] = pos
+	}
 }
 
 func findContainerByNode(c *_Container, n *identNode) *_Container {
@@ -1587,20 +2238,46 @@ func findContainerByNode(c *_Container, n *identNode) *_Container {
 	return nil
 }
 
-func contentClipRect(a *_Container) Rect {
-	r := a.ScreenRect
+// ScrollIntoView pans any ScrollOnInput ancestors of id (in both X and Y) by
+// the minimal amount needed to bring id's laid-out rectangle inside each
+// ancestor's content area. Safe no-op if id is nil, detached, or not built on
+// the frame. Virtualized unbuilt items in VirtualListView still use
+// VirtualListScrollIntoView.
+func ScrollIntoView(id ContainerId) {
+	n := resolveIdent(id)
+	if n == nil || n.detached {
+		return
+	}
+	enqueueReveal(n)
+	if !ui.frameInProgress {
+		RequestNextFrame()
+	}
+}
+
+func enqueueReveal(n *identNode) {
+	if n == nil || n.detached {
+		return
+	}
+	for _, existing := range ui.pendingReveals {
+		if existing == n {
+			return
+		}
+	}
+	ui.pendingReveals = append(ui.pendingReveals, n)
+}
+
+func containerContentBox(a *_Container) Rect {
 	pad := a.Padding
-	r.Origin[0] += pad[PAD_LEFT]
-	r.Origin[1] += pad[PAD_TOP]
-	r.Size[0] -= pad[PAD_LEFT] + pad[PAD_RIGHT]
-	r.Size[1] -= pad[PAD_TOP] + pad[PAD_BOTTOM]
-	if r.Size[0] < 0 {
-		r.Size[0] = 0
+	return Rect{
+		Origin: Vec2{
+			a.resolvedOrigin[0] + pad[PAD_LEFT],
+			a.resolvedOrigin[1] + pad[PAD_TOP],
+		},
+		Size: Vec2{
+			max(float32(0), a.resolvedSize[0]-pad[PAD_LEFT]-pad[PAD_RIGHT]),
+			max(float32(0), a.resolvedSize[1]-pad[PAD_TOP]-pad[PAD_BOTTOM]),
+		},
 	}
-	if r.Size[1] < 0 {
-		r.Size[1] = 0
-	}
-	return r
 }
 
 // revealDelta is the amount to add to ScrollOffset so [f0,f1] sits in [v0,v1].
@@ -1625,25 +2302,58 @@ func revealDelta(f0, f1, v0, v1 float32) float32 {
 
 const revealScrollEps float32 = 0.5
 
-// revealFocusedInScrollPorts pans ScrollOnInput ancestors so a newly focused
-// node is inside each port's content clip. Offset is written onto this pass's
-// rd so a settle pass restores it. No-op if focus did not change, the node
-// was not laid out, or it is already visible.
-func revealFocusedInScrollPorts() {
-	if ui.focused == nil || ui.focused == ui.prevFocused {
+// revealScrollPorts pans ScrollOnInput ancestors for newly focused nodes and
+// explicit ScrollIntoView requests. Offsets are written onto this pass's node
+// so a settle pass restores them. On pass 0, changes request stabilization; on
+// later passes they request a follow-up frame.
+func revealScrollPorts(pass int) {
+	if pass == 0 && ui.focused != nil && ui.focused != ui.prevFocused {
+		enqueueReveal(ui.focused)
+	}
+	if len(ui.pendingReveals) == 0 {
 		return
 	}
-	leaf := findContainerByNode(ui.current, ui.focused)
+
+	changed := false
+	unresolved := false
+	for _, n := range ui.pendingReveals {
+		c, u := revealNodeInScrollPorts(n)
+		changed = changed || c
+		unresolved = unresolved || u
+	}
+
+	if changed {
+		if pass < 1 {
+			ui.stabilizeRequested = true
+		} else {
+			RequestNextFrame()
+		}
+	}
+	if !unresolved || pass >= 1 {
+		ui.pendingReveals = ui.pendingReveals[:0]
+	}
+}
+
+func revealNodeInScrollPorts(n *identNode) (changed, unresolved bool) {
+	leaf := findContainerByNode(ui.current, n)
 	if leaf == nil {
-		return
+		return false, true
 	}
 	F := Rect{Origin: leaf.resolvedOrigin, Size: leaf.resolvedSize}
-	changed := false
-	for a := leaf.parent; a != nil; a = a.parent {
-		if !a.scrollOnInput || a.node == ui.focused {
+	for prev, a := leaf, leaf.parent; a != nil; prev, a = a, a.parent {
+		// Floating children are positioned by Float relative to a, not
+		// a.ScrollOffset; still continue to a's ancestors since they move a.
+		if prev.Floats {
 			continue
 		}
-		V := contentClipRect(a)
+		if !a.scrollOnInput {
+			continue
+		}
+		V := containerContentBox(a)
+		if V.Size[0] <= 0 && V.Size[1] <= 0 {
+			unresolved = true
+			continue
+		}
 		dx := revealDelta(F.Origin[0], F.Origin[0]+F.Size[0], V.Origin[0], V.Origin[0]+V.Size[0])
 		dy := revealDelta(F.Origin[1], F.Origin[1]+F.Size[1], V.Origin[1], V.Origin[1]+V.Size[1])
 		if Absf32(dx) < revealScrollEps {
@@ -1655,152 +2365,611 @@ func revealFocusedInScrollPorts() {
 		if dx == 0 && dy == 0 {
 			continue
 		}
-		a.ScrollOffset[0] += dx
-		a.ScrollOffset[1] += dy
-		if a.node != nil {
-			a.node.scrollOffset = a.ScrollOffset
+		maxScroll := Vec2{
+			max(float32(0), a.ContentSize[0]-V.Size[0]),
+			max(float32(0), a.ContentSize[1]-V.Size[1]),
 		}
-		F.Origin[0] -= dx
-		F.Origin[1] -= dy
+		newOff := Vec2{
+			max(float32(0), min(a.ScrollOffset[0]+dx, maxScroll[0])),
+			max(float32(0), min(a.ScrollOffset[1]+dy, maxScroll[1])),
+		}
+		applied := Vec2Sub(newOff, a.ScrollOffset)
+		if applied == (Vec2{}) {
+			continue
+		}
+		a.ScrollOffset = newOff
+		if a.node != nil {
+			a.node.scrollOffset = newOff
+		}
+		F.Origin = Vec2Sub(F.Origin, applied)
 		changed = true
 	}
-	if changed {
-		ui.stabilizeRequested = true
+	return changed, unresolved
+}
+
+func isValidRatio(r float32) bool {
+	return r > 0 && !math.IsNaN(float64(r)) && !math.IsInf(float64(r), 0)
+}
+
+func clampAxis(v, minV, maxV float32) float32 {
+	if minV > 0 {
+		v = max(v, minV)
 	}
+	if maxV > 0 {
+		v = min(v, maxV)
+	}
+	return v
+}
+
+func axisFixed(attrs *AttrSet, axis int) bool {
+	return attrs.MinSize[axis] > 0 && attrs.MaxSize[axis] == attrs.MinSize[axis]
+}
+
+func applyInsideAspectRatio(attrs *AttrSet, preMin, preMax, size Vec2) Vec2 {
+	r := attrs.AspectRatio
+	var constrained [2]bool
+	for a := range 2 {
+		constrained[a] = axisFixed(attrs, a) ||
+			(attrs.MinSize[a] > 0 && preMin[a] <= attrs.MinSize[a]) ||
+			(attrs.MaxSize[a] > 0 && preMax[a] >= attrs.MaxSize[a])
+	}
+	switch {
+	case constrained[0] && !constrained[1]:
+		size[1] = clampAxis(size[0]/r, attrs.MinSize[1], attrs.MaxSize[1])
+	case constrained[1] && !constrained[0]:
+		size[0] = clampAxis(size[1]*r, attrs.MinSize[0], attrs.MaxSize[0])
+	case !constrained[0] && !constrained[1]:
+		if size[0] > 0 || size[1] > 0 {
+			if size[0] < size[1]*r {
+				size[0] = clampAxis(size[1]*r, attrs.MinSize[0], attrs.MaxSize[0])
+			} else {
+				size[1] = clampAxis(size[0]/r, attrs.MinSize[1], attrs.MaxSize[1])
+			}
+		}
+	}
+	return size
+}
+
+func clampSizeWithAspect(attrs *AttrSet, size Vec2) Vec2 {
+	preMin := size
+	size[0] = max(size[0], attrs.MinSize[0])
+	size[1] = max(size[1], attrs.MinSize[1])
+	preMax := size
+	if attrs.MaxSize[0] > 0 {
+		size[0] = min(size[0], attrs.MaxSize[0])
+	}
+	if attrs.MaxSize[1] > 0 {
+		size[1] = min(size[1], attrs.MaxSize[1])
+	}
+	if isValidRatio(attrs.AspectRatio) {
+		size = applyInsideAspectRatio(attrs, preMin, preMax, size)
+	}
+	return size
+}
+
+func applyOutsideAspectRatio(child *_Container, drivenAxis int) bool {
+	if !isValidRatio(child.AspectRatio) {
+		return false
+	}
+	other := 1 - drivenAxis
+	if axisFixed(&child.AttrSet, other) {
+		return false
+	}
+	r := child.AspectRatio
+	var derived float32
+	if drivenAxis == 0 {
+		derived = child.resolvedSize[0] / r
+	} else {
+		derived = child.resolvedSize[1] * r
+	}
+	derived = clampAxis(derived, child.MinSize[other], child.MaxSize[other])
+	if derived != child.resolvedSize[other] {
+		child.resolvedSize[other] = derived
+		return true
+	}
+	return false
+}
+
+// packContainerChildren builds wrapLines (and gridColWidths for Grid parents),
+// updates ContentSize, and flags anyFlexOrAspect / hasReflowDescendant from
+// children's current resolvedSizes. Shared by resolveSizeFromInside and
+// outside-pass unwind reflow.
+func packContainerChildren(container *_Container) {
+	mainAxis, _ := MainCrossAxes(container.Row)
+	maxMain := container.MaxSize[mainAxis]
+	container.packedMaxMain = maxMain
+	container.hasPackedAvail = false
+	container.packedAvail = 0
+	packContainerChildrenLimit(container, maxMain, false)
+}
+
+func packContainerChildrenAvail(container *_Container, availMain float32) {
+	container.hasPackedAvail = true
+	container.packedAvail = availMain
+	packContainerChildrenLimit(container, availMain, true)
+}
+
+func packContainerChildrenLimit(container *_Container, limit float32, innerBudget bool) {
+	container.wrapLines = container.wrapLines[:0]
+	if container.isGrid() {
+		packGridChildren(container)
+		return
+	}
+
+	var padStart Vec2
+	padStart[0] = container.Padding[PAD_LEFT]
+	padStart[1] = container.Padding[PAD_TOP]
+
+	mainAxis, crossAxis := MainCrossAxes(container.Row)
+	if container.Wrap && len(container.children) > 0 {
+		container.hasReflowDescendant = true
+	}
+
+	var lineStart int
+	var lineSize Vec2
+	// Count in-flow children on the current line — not raw child index.
+	// A leading float (e.g. menu hover highlight) used to make the first
+	// real child look "not first" (i != lineStart) and pick up an extra Gap.
+	var inFlowOnLine int
+	for i, child := range container.children {
+		if child.hasReflowDescendant || isValidRatio(child.AspectRatio) {
+			container.hasReflowDescendant = true
+		}
+		if child.Floats {
+			continue
+		}
+		if child.Grow != 0 || child.ExpandAcross || child.Shrink > 0 || isValidRatio(child.AspectRatio) {
+			container.anyFlexOrAspect = true
+		}
+		var gap = container.Gap
+		if inFlowOnLine == 0 {
+			gap = 0
+		}
+		used := lineSize[mainAxis] + gap + child.resolvedSize[mainAxis]
+		wrapExceeds := false
+		if innerBudget {
+			wrapExceeds = used > limit+1e-3
+		} else {
+			wrapExceeds = padStart[mainAxis]+used > limit
+		}
+		if inFlowOnLine > 0 && limit > 0 && container.Wrap && wrapExceeds {
+			generic.Append(&container.wrapLines, _WrapLine{
+				size:        lineSize,
+				start:       lineStart,
+				end:         i,
+				inFlowCount: inFlowOnLine,
+			})
+			lineStart = i
+			lineSize = Vec2{}
+			inFlowOnLine = 0
+			gap = 0
+		}
+
+		lineSize[mainAxis] += gap + child.resolvedSize[mainAxis]
+		lineSize[crossAxis] = max(child.resolvedSize[crossAxis], lineSize[crossAxis])
+		inFlowOnLine++
+	}
+	generic.Append(&container.wrapLines, _WrapLine{
+		size:        lineSize,
+		start:       lineStart,
+		end:         len(container.children),
+		inFlowCount: inFlowOnLine,
+	})
+
+	var contentSize Vec2
+	crossGap := container.effectiveCrossGap()
+	for i, wrapLine := range container.wrapLines {
+		var gap float32
+		if i > 0 {
+			gap = crossGap
+		}
+		contentSize[mainAxis] = max(contentSize[mainAxis], wrapLine.size[mainAxis])
+		contentSize[crossAxis] += gap + wrapLine.size[crossAxis]
+	}
+	container.ContentSize = contentSize
+}
+
+func packGridChildren(container *_Container) {
+	K := container.gridColCount()
+	colGap := container.Gap
+	rowGap := container.effectiveCrossGap()
+	container.anyFlexOrAspect = true
+
+	var lineStart, curCol int
+	for i, child := range container.children {
+		if child.hasReflowDescendant || isValidRatio(child.AspectRatio) {
+			container.hasReflowDescendant = true
+		}
+		if child.Floats {
+			continue
+		}
+		span := clampSpan(child.ColSpan, K)
+		if curCol > 0 && curCol+span > K {
+			generic.Append(&container.wrapLines, _WrapLine{
+				start:       lineStart,
+				end:         i,
+				inFlowCount: K,
+			})
+			lineStart = i
+			curCol = 0
+		}
+		child.gridCol = curCol
+		curCol += span
+	}
+	generic.Append(&container.wrapLines, _WrapLine{
+		start:       lineStart,
+		end:         len(container.children),
+		inFlowCount: K,
+	})
+
+	colW := container.gridColWidths[:0]
+	if cap(colW) >= K {
+		colW = colW[:K]
+		clear(colW)
+	} else {
+		colW = make([]float32, K)
+	}
+	container.gridColWidths = colW
+
+	var frMinBuf [16]float32
+	var frMin []float32
+	if K <= len(frMinBuf) {
+		frMin = frMinBuf[:K]
+	} else {
+		frMin = make([]float32, K)
+	}
+
+	for c := range K {
+		if t := container.gridTrackAt(c); t.Kind == TrackKindFixed {
+			colW[c] = t.Value
+		}
+	}
+
+	// Pass 1: single-column children determine intrinsic Auto and Fr-min widths.
+	hasMultiSpan := false
+	for _, child := range container.children {
+		if child.Floats {
+			continue
+		}
+		span := clampSpan(child.ColSpan, K)
+		if span > 1 {
+			hasMultiSpan = true
+			continue
+		}
+		c := child.gridCol
+		t := container.gridTrackAt(c)
+		w := child.resolvedSize[0]
+		switch t.Kind {
+		case TrackKindAuto:
+			colW[c] = max(colW[c], w)
+		case TrackKindFr:
+			frMin[c] = max(frMin[c], w)
+		}
+	}
+
+	// Pass 2: multi-column spanning children distribute any width deficit into
+	// spanned Fr tracks (or spanned Auto tracks if none are Fr).
+	if hasMultiSpan {
+		for _, child := range container.children {
+			if child.Floats {
+				continue
+			}
+			span := clampSpan(child.ColSpan, K)
+			if span <= 1 {
+				continue
+			}
+			col := child.gridCol
+			curSpanW := float32(span-1) * colGap
+			var sumSpanFr float32
+			var countSpanAuto int
+			for c := col; c < col+span; c++ {
+				t := container.gridTrackAt(c)
+				switch t.Kind {
+				case TrackKindFixed:
+					curSpanW += colW[c]
+				case TrackKindAuto:
+					curSpanW += colW[c]
+					countSpanAuto++
+				case TrackKindFr:
+					curSpanW += frMin[c]
+					sumSpanFr += t.Value
+				}
+			}
+			if deficit := child.resolvedSize[0] - curSpanW; deficit > 0 {
+				if sumSpanFr > 0 {
+					for c := col; c < col+span; c++ {
+						if t := container.gridTrackAt(c); t.Kind == TrackKindFr && t.Value > 0 {
+							frMin[c] += deficit * (t.Value / sumSpanFr)
+						}
+					}
+				} else if countSpanAuto > 0 {
+					share := deficit / float32(countSpanAuto)
+					for c := col; c < col+span; c++ {
+						if container.gridTrackAt(c).Kind == TrackKindAuto {
+							colW[c] += share
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// Pass 3: Fr intrinsic sizing for content-sized grids preserves ratios.
+	var frUnit float32
+	for c := range K {
+		if t := container.gridTrackAt(c); t.Kind == TrackKindFr && t.Value > 0 {
+			frUnit = max(frUnit, frMin[c]/t.Value)
+		}
+	}
+	for c := range K {
+		if t := container.gridTrackAt(c); t.Kind == TrackKindFr {
+			colW[c] = frUnit * t.Value
+		}
+	}
+
+	totalTrackW := float32(max(0, K-1)) * colGap
+	for c := range K {
+		totalTrackW += colW[c]
+	}
+
+	var contentH float32
+	for r := range container.wrapLines {
+		wl := &container.wrapLines[r]
+		var maxH float32
+		for j := wl.start; j < wl.end; j++ {
+			ch := container.children[j]
+			if !ch.Floats {
+				maxH = max(maxH, ch.resolvedSize[1])
+			}
+		}
+		wl.size = Vec2{totalTrackW, maxH}
+		if r > 0 {
+			contentH += rowGap
+		}
+		contentH += maxH
+	}
+	container.ContentSize = Vec2{totalTrackW, contentH}
 }
 
 // called during the build up of the layout
 func resolveSizeFromInside(container *_Container) {
 	attrs := &container.AttrSet
-	// Leaves depend only on padding and size constraints; they have no
-	// child packing, orientation, or wrapping to resolve.
+	// Leaves depend only on padding, size constraints, and AspectRatio; they
+	// have no child packing, orientation, or wrapping to resolve.
 	if len(container.children) == 0 {
-		size := PadSize(attrs.Padding)
-		size[0] = max(size[0], attrs.MinSize[0])
-		size[1] = max(size[1], attrs.MinSize[1])
-		if attrs.MaxSize[0] > 0 {
-			size[0] = min(size[0], attrs.MaxSize[0])
-		}
-		if attrs.MaxSize[1] > 0 {
-			size[1] = min(size[1], attrs.MaxSize[1])
-		}
+		size := clampSizeWithAspect(attrs, PadSize(attrs.Padding))
 		container.resolvedSize = size
+		container.insideSize = size
 		container.ContentSize = Vec2{}
 		return
 	}
 
-	// assumes children sizes are already resolved!
-	// we will now resolve _our_ size based on the content size
+	packContainerChildren(container)
+
 	var size Vec2
-
-	var padStart Vec2
-	padStart[0] += container.Padding[PAD_LEFT]
-	padStart[1] += container.Padding[PAD_TOP]
-
-	// for horizontal layout
-	mainAxis, crossAxis := MainCrossAxes(container.Row)
-
-	// MaxSize on the main axis drives wrap packing here. Cross-axis MaxSize
-	// is cascaded into children at open time (see ContainerWithKey); main-axis
-	// max is intentionally not cascaded so a wrapping row's MaxWidth does not
-	// cap every item on that row.
-	maxMain := container.MaxSize[mainAxis]
-
-	var contentSize Vec2
-	if len(container.children) > 0 {
-		var lineStart int
-		var lineSize Vec2
-		// Count in-flow children on the current line — not raw child index.
-		// A leading float (e.g. menu hover highlight) used to make the first
-		// real child look "not first" (i != lineStart) and pick up an extra Gap.
-		var inFlowOnLine int
-		for i, child := range container.children {
-			// skip floating items
-			if child.Floats {
-				continue
-			}
-			if child.Grow != 0 || child.ExpandAcross {
-				container.anyGrowOrExpand = true
-			}
-			var gap = container.Gap
-			if inFlowOnLine == 0 {
-				gap = 0
-			}
-			if inFlowOnLine > 0 && maxMain > 0 && container.Wrap && padStart[mainAxis]+lineSize[mainAxis]+gap+child.resolvedSize[mainAxis] > maxMain {
-				// apply wrapping!
-				generic.Append(&container.wrapLines, _WrapLine{
-					size:  lineSize,
-					start: lineStart,
-					end:   i,
-				})
-				lineStart = i
-				lineSize = Vec2{}
-				inFlowOnLine = 0
-				gap = 0
-			}
-
-			lineSize[mainAxis] += gap + child.resolvedSize[mainAxis]
-			lineSize[crossAxis] = max(child.resolvedSize[crossAxis], lineSize[crossAxis])
-			inFlowOnLine++
-		}
-		// last line
-		// this should work too if there is no wrapping!
-		generic.Append(&container.wrapLines, _WrapLine{
-			size:  lineSize,
-			start: lineStart,
-			end:   len(container.children),
-		})
-
-		// the wrap lines are sorted along the across dimension!! so build the content size by summing the cross axis (with gaps) and maxing the main axis
-		for i, wrapLine := range container.wrapLines {
-			var gap float32
-			if i > 0 {
-				gap = container.Gap
-			}
-			contentSize[mainAxis] = max(contentSize[mainAxis], wrapLine.size[mainAxis])
-			contentSize[crossAxis] += gap + wrapLine.size[crossAxis]
-		}
+	if !attrs.isExtrinsic(0) {
+		size[0] = container.ContentSize[0]
 	}
-	container.ContentSize = contentSize
-
-	if !container.ExtrinsicSize {
-		size = contentSize
+	if !attrs.isExtrinsic(1) {
+		size[1] = container.ContentSize[1]
 	}
-
-	// apply padding and gaps
-	// note: We do it _after_ combining all child sizes because of the way 'max' works
 	size[0] += attrs.Padding[PAD_LEFT] + attrs.Padding[PAD_RIGHT]
 	size[1] += attrs.Padding[PAD_TOP] + attrs.Padding[PAD_BOTTOM]
 
-	// apply min size constraints!
-	size[mainAxis] = max(size[mainAxis], attrs.MinSize[mainAxis])
-	size[crossAxis] = max(size[crossAxis], attrs.MinSize[crossAxis])
-
-	// apply max size constraints
-	// max size set to zero does not count!
-	if attrs.MaxSize[mainAxis] > 0 {
-		size[mainAxis] = min(size[mainAxis], attrs.MaxSize[mainAxis])
-	}
-	if attrs.MaxSize[crossAxis] > 0 {
-		size[crossAxis] = min(size[crossAxis], attrs.MaxSize[crossAxis])
-	}
-
+	size = clampSizeWithAspect(attrs, size)
 	container.resolvedSize = size
+	container.insideSize = size
 }
 
-// called after the entire layout tree is constructed and basic sizes are
-// expand on the cross axis and main axis (flex-grow) then recurseve to
-// expand children the same way
+func axisDrivenByParent(c *_Container, axis int) bool {
+	p := c.parent
+	if p == nil || c.Floats {
+		return false
+	}
+	if p.isGrid() {
+		if axis == 0 {
+			return c.ExpandAcross
+		}
+		return c.Grow > 0
+	}
+	_, crossA := MainCrossAxes(p.Row)
+	if axis == crossA {
+		return c.ExpandAcross
+	}
+	return c.Grow > 0 || c.Shrink > 0
+}
+
+func parentConstrainsAxis(p *_Container, axis int) bool {
+	if p == nil {
+		return true
+	}
+	if p.isExtrinsic(axis) || axisFixed(&p.AttrSet, axis) {
+		return true
+	}
+	if p.MaxSize[axis] > 0 && p.resolvedSize[axis] >= p.MaxSize[axis]-1e-3 {
+		return true
+	}
+	return axisDrivenByParent(p, axis)
+}
+
+func repackContainerChildren(c *_Container) {
+	if c.hasPackedAvail {
+		packContainerChildrenAvail(c, c.packedAvail)
+	} else {
+		packContainerChildren(c)
+	}
+}
+
+// reflowWrapFromOutside re-packs a wrapping non-grid container when its
+// outside-resolved main-axis budget differs from the inside-pass pack
+// (e.g. Row + Grow(1) + ExtrinsicWidth + Wrap).
+func reflowWrapFromOutside(c *_Container) bool {
+	if !c.Wrap || c.isGrid() || len(c.children) == 0 {
+		return false
+	}
+	mainAxis, _ := MainCrossAxes(c.Row)
+	pad := PadSize(c.Padding)
+	availMain := c.resolvedSize[mainAxis] - pad[mainAxis]
+	if availMain <= 0 {
+		return false
+	}
+	if c.hasPackedAvail {
+		if Absf32(availMain-c.packedAvail) <= 1e-3 {
+			return false
+		}
+		if availMain > c.packedAvail && len(c.wrapLines) <= 1 {
+			return false
+		}
+		if availMain < c.packedAvail && c.ContentSize[mainAxis] <= availMain+1e-3 {
+			return false
+		}
+	} else {
+		if c.packedMaxMain > 0 && Absf32(c.resolvedSize[mainAxis]-c.packedMaxMain) <= 1e-3 {
+			return false
+		}
+		needsWrap := c.ContentSize[mainAxis] > availMain+1e-3
+		mayUnwrap := len(c.wrapLines) > 1 && c.packedMaxMain > 0 && c.resolvedSize[mainAxis] > c.packedMaxMain+1e-3
+		if !needsWrap && !mayUnwrap {
+			return false
+		}
+	}
+	packContainerChildrenAvail(c, availMain)
+	return true
+}
+
+// resolveTreeSizesFromOutside runs pre-animation outside sizing across the
+// layout tree. Subtrees without AspectRatio or Wrap reflow take the direct
+// top-down fast path; subtrees with either perform bounded bottom-up unwind
+// reflow when a content-sized parent's ContentSize changes.
+func resolveTreeSizesFromOutside(c *_Container) bool {
+	if !c.hasReflowDescendant {
+		resolveSizesFromOutside(c)
+		for _, child := range c.children {
+			resolveTreeSizesFromOutside(child)
+		}
+		return false
+	}
+	return resolveTreeSizesFromOutsideReflow(c)
+}
+
+func resolveTreeSizesFromOutsideReflow(c *_Container) bool {
+	contentDirty := reflowWrapFromOutside(c)
+	if resolveSizesFromOutside(c) {
+		contentDirty = true
+	}
+
+	var beforeBuf [32]Vec2
+	var beforeSizes []Vec2
+	for iter := 0; iter < 2; iter++ {
+		anyChildChanged := false
+		for i, child := range c.children {
+			if iter > 0 && child.resolvedSize == beforeSizes[i] {
+				continue
+			}
+			if resolveTreeSizesFromOutside(child) {
+				anyChildChanged = true
+			}
+		}
+		if !anyChildChanged {
+			break
+		}
+		contentDirty = true
+		if iter == 1 {
+			for _, child := range c.children {
+				child.resolvedSize = child.insideSize
+			}
+			repackContainerChildren(c)
+			resolveSizesFromOutside(c)
+			break
+		}
+		n := len(c.children)
+		if n <= len(beforeBuf) {
+			beforeSizes = beforeBuf[:n]
+		} else {
+			beforeSizes = make([]Vec2, n)
+		}
+		for i, child := range c.children {
+			beforeSizes[i] = child.resolvedSize
+			child.resolvedSize = child.insideSize
+		}
+		repackContainerChildren(c)
+		resolveSizesFromOutside(c)
+	}
+
+	if !contentDirty || (c.isExtrinsic(0) && c.isExtrinsic(1)) {
+		return false
+	}
+
+	var baseSize Vec2
+	if !c.isExtrinsic(0) {
+		baseSize[0] = c.ContentSize[0]
+	}
+	if !c.isExtrinsic(1) {
+		baseSize[1] = c.ContentSize[1]
+	}
+	baseSize = Vec2Add(baseSize, PadSize(c.Padding))
+	newInside := clampSizeWithAspect(&c.AttrSet, baseSize)
+	c.insideSize = newInside
+
+	selfChanged := false
+	if c.parent == nil {
+		if Absf32(newInside[0]-c.resolvedSize[0]) > 1e-3 || Absf32(newInside[1]-c.resolvedSize[1]) > 1e-3 {
+			c.resolvedSize = newInside
+			selfChanged = true
+		}
+	} else {
+		hasOwnAspect := isValidRatio(c.AspectRatio)
+		for a := range 2 {
+			if c.isExtrinsic(a) {
+				continue
+			}
+			if axisDrivenByParent(c, a) {
+				if newInside[a] > c.resolvedSize[a]+1e-3 && c.Shrink == 0 && (!c.ExpandAcross || !parentConstrainsAxis(c.parent, a)) {
+					c.resolvedSize[a] = newInside[a]
+					selfChanged = true
+				}
+				continue
+			}
+			if hasOwnAspect {
+				continue
+			}
+			if Absf32(newInside[a]-c.resolvedSize[a]) > 1e-3 {
+				c.resolvedSize[a] = newInside[a]
+				selfChanged = true
+			}
+		}
+	}
+
+	if selfChanged && c.anyFlexOrAspect {
+		n := len(c.children)
+		if n <= len(beforeBuf) {
+			beforeSizes = beforeBuf[:n]
+		} else {
+			beforeSizes = make([]Vec2, n)
+		}
+		for i, child := range c.children {
+			beforeSizes[i] = child.resolvedSize
+		}
+		resolveSizesFromOutside(c)
+		for i, child := range c.children {
+			if child.resolvedSize != beforeSizes[i] {
+				resolveTreeSizesFromOutside(child)
+			}
+		}
+	}
+	return selfChanged
+}
+
 // resolveSizesFromOutside distributes container's resolved box to its
-// children: cross-axis expansion and main-axis growth within each wrap line,
-// then rebuilds ContentSize from the updated lines. One node, no recursion —
-// resolveLayout runs it per child BEFORE that child's animate block, so the
-// budget below reads the pre-animation box (growth targets and settle
-// detection must not chase eased sizes); the root gets it from the layout
-// preamble at the call sites.
-func resolveSizesFromOutside(container *_Container) {
-	if !container.anyGrowOrExpand {
-		return
+// children: cross-axis expansion, main-axis flex-grow/shrink, AspectRatio
+// derivation, and 2D Grid track sizing, then rebuilds ContentSize from the
+// updated lines. Returns true if AspectRatio modified any child dimension.
+func resolveSizesFromOutside(container *_Container) bool {
+	if !container.anyFlexOrAspect {
+		return false
+	}
+	if container.isGrid() {
+		return resolveGridSizesFromOutside(container)
 	}
 
 	mainAxis, crossAxis := MainCrossAxes(container.Row)
@@ -1809,68 +2978,177 @@ func resolveSizesFromOutside(container *_Container) {
 	paddingSize[0] = container.Padding[PAD_LEFT] + container.Padding[PAD_RIGHT]
 	paddingSize[1] = container.Padding[PAD_TOP] + container.Padding[PAD_BOTTOM]
 
-	resolvedSize := container.resolvedSize
-
-	availableSize := Vec2Sub(resolvedSize, paddingSize)
+	availableSize := Vec2Sub(container.resolvedSize, paddingSize)
 
 	// items expand across to the cross size of their own wrap line; when
 	// there is a single line, the line occupies the full available cross
 	// size, so expansion reaches the container's content edge
 	singleLine := len(container.wrapLines) == 1
+	aspectChanged := false
 
 	for i := range container.wrapLines {
 		wrapLine := &container.wrapLines[i]
 		var growthRequest float32
+		var anyShrink bool
 		acrossSize := wrapLine.size[crossAxis]
 		if singleLine {
 			acrossSize = availableSize[crossAxis]
 		}
-		roomForGrowth := availableSize[mainAxis] - wrapLine.size[mainAxis]
 
+		// Step 1: ExpandAcross + AspectRatio (updates wrapLine.size[mainAxis]
+		// before roomForGrowth so Grow/Shrink siblings see post-AspectRatio size).
 		for j := wrapLine.start; j < wrapLine.end; j++ {
 			child := container.children[j]
-			// skip floating items
 			if child.Floats {
 				continue
 			}
 
 			growthRequest += child.Grow
+			if child.Shrink > 0 {
+				anyShrink = true
+			}
 			if child.ExpandAcross {
-				child.resolvedSize[crossAxis] = acrossSize
-				// apply the expansion to the wrap line too! otherwise the
-				// cross alignment computations get out of sync (just like
-				// growth does for the main axis below)
-				wrapLine.size[crossAxis] = max(wrapLine.size[crossAxis], acrossSize)
+				target := acrossSize
+				if child.MaxSize[crossAxis] > 0 && target > child.MaxSize[crossAxis] {
+					target = child.MaxSize[crossAxis]
+				}
+				child.resolvedSize[crossAxis] = target
+				wrapLine.size[crossAxis] = max(wrapLine.size[crossAxis], target)
+				if child.Grow == 0 && isValidRatio(child.AspectRatio) {
+					oldMain := child.resolvedSize[mainAxis]
+					if applyOutsideAspectRatio(child, crossAxis) {
+						wrapLine.size[mainAxis] += child.resolvedSize[mainAxis] - oldMain
+						aspectChanged = true
+					}
+				}
 			}
 		}
 
-		// ues; flex growth is applied inside a wrapped line!!
+		roomForGrowth := availableSize[mainAxis] - wrapLine.size[mainAxis]
+		crossChanged := false
+
+		// Step 2: main-axis Grow or opt-in water-filling Shrink.
 		if roomForGrowth > 0 && growthRequest > 0 {
 			growthFactor := roomForGrowth / growthRequest
 			for j := wrapLine.start; j < wrapLine.end; j++ {
 				child := container.children[j]
-				// skip floating items
 				if child.Floats {
 					continue
 				}
-
-				// works fine for the zero case too, so no need for an if
 				growthAmount := child.AttrSet.Grow * growthFactor
 				child.resolvedSize[mainAxis] += growthAmount
-				wrapLine.size[mainAxis] += growthAmount // don't forget to apply the growth to the wrap line! otherwise alignment computations will get out of sync!
+				wrapLine.size[mainAxis] += growthAmount
+				if child.AttrSet.Grow > 0 && !child.ExpandAcross && applyOutsideAspectRatio(child, mainAxis) {
+					crossChanged = true
+					aspectChanged = true
+				}
+			}
+		} else if roomForGrowth < 0 && anyShrink {
+			deficit := -roomForGrowth
+			lineLen := wrapLine.end - wrapLine.start
+			var baseBuf [32]float32
+			var baseSizes []float32
+			if lineLen <= len(baseBuf) {
+				baseSizes = baseBuf[:lineLen]
+			} else {
+				baseSizes = make([]float32, lineLen)
+			}
+			for idx := range lineLen {
+				baseSizes[idx] = container.children[wrapLine.start+idx].resolvedSize[mainAxis]
+			}
+
+			var totalAbsorbed float32
+			for deficit > 1e-4 {
+				var totalWeight float32
+				for idx := range lineLen {
+					child := container.children[wrapLine.start+idx]
+					if child.Floats || child.Shrink <= 0 {
+						continue
+					}
+					minFloor := max(float32(0), child.MinSize[mainAxis])
+					if child.resolvedSize[mainAxis] > minFloor {
+						totalWeight += child.Shrink * baseSizes[idx]
+					}
+				}
+				if totalWeight <= 0 {
+					break
+				}
+				var absorbed float32
+				clampedAny := false
+				for idx := range lineLen {
+					child := container.children[wrapLine.start+idx]
+					if child.Floats || child.Shrink <= 0 {
+						continue
+					}
+					minFloor := max(float32(0), child.MinSize[mainAxis])
+					cur := child.resolvedSize[mainAxis]
+					if cur <= minFloor {
+						continue
+					}
+					delta := deficit * (child.Shrink * baseSizes[idx] / totalWeight)
+					if cur-delta <= minFloor {
+						absorbed += cur - minFloor
+						child.resolvedSize[mainAxis] = minFloor
+						clampedAny = true
+					} else {
+						absorbed += delta
+						child.resolvedSize[mainAxis] = cur - delta
+					}
+				}
+				totalAbsorbed += absorbed
+				deficit -= absorbed
+				if !clampedAny || absorbed <= 0 {
+					break
+				}
+			}
+			wrapLine.size[mainAxis] -= totalAbsorbed
+
+			for idx := range lineLen {
+				child := container.children[wrapLine.start+idx]
+				if child.Floats || child.Shrink <= 0 || child.ExpandAcross {
+					continue
+				}
+				if child.resolvedSize[mainAxis] != baseSizes[idx] && applyOutsideAspectRatio(child, mainAxis) {
+					crossChanged = true
+					aspectChanged = true
+				}
+			}
+		}
+
+		if crossChanged {
+			var maxCross float32
+			for j := wrapLine.start; j < wrapLine.end; j++ {
+				child := container.children[j]
+				if !child.Floats {
+					maxCross = max(maxCross, child.resolvedSize[crossAxis])
+				}
+			}
+			wrapLine.size[crossAxis] = maxCross
+			if !singleLine && maxCross > acrossSize {
+				for j := wrapLine.start; j < wrapLine.end; j++ {
+					child := container.children[j]
+					if !child.Floats && child.ExpandAcross {
+						target := maxCross
+						if child.MaxSize[crossAxis] > 0 && target > child.MaxSize[crossAxis] {
+							target = child.MaxSize[crossAxis]
+						}
+						child.resolvedSize[crossAxis] = target
+					}
+				}
 			}
 		}
 	}
 
 	// rebuild the content size from the updated wrap lines, so that the
 	// alignment computations in resolveLayout work with the post-expansion
-	// post-growth sizes
+	// post-growth/shrink sizes
 	{
 		var contentSize Vec2
+		crossGap := container.effectiveCrossGap()
 		for i := range container.wrapLines {
 			var gap float32
 			if i > 0 {
-				gap = container.Gap
+				gap = crossGap
 			}
 			wrapLine := &container.wrapLines[i]
 			contentSize[mainAxis] = max(contentSize[mainAxis], wrapLine.size[mainAxis])
@@ -1878,6 +3156,130 @@ func resolveSizesFromOutside(container *_Container) {
 		}
 		container.ContentSize = contentSize
 	}
+	return aspectChanged
+}
+
+func resolveGridSizesFromOutside(container *_Container) bool {
+	K := container.gridColCount()
+	colW := container.gridColWidths
+	if K <= 0 || len(colW) < K {
+		return false
+	}
+	colGap := container.Gap
+	rowGap := container.effectiveCrossGap()
+	availableSize := Vec2Sub(container.resolvedSize, PadSize(container.Padding))
+
+	var sumFixed, sumAuto, totalFr float32
+	for c := range K {
+		t := container.gridTrackAt(c)
+		switch t.Kind {
+		case TrackKindFixed:
+			colW[c] = t.Value
+			sumFixed += t.Value
+		case TrackKindAuto:
+			sumAuto += colW[c]
+		case TrackKindFr:
+			totalFr += t.Value
+		}
+	}
+	if totalFr > 0 {
+		rem := max(float32(0), availableSize[0]-float32(max(0, K-1))*colGap-sumFixed-sumAuto)
+		for c := range K {
+			if t := container.gridTrackAt(c); t.Kind == TrackKindFr {
+				colW[c] = rem * (t.Value / totalFr)
+			}
+		}
+	}
+
+	totalTrackW := float32(max(0, K-1)) * colGap
+	for c := range K {
+		totalTrackW += colW[c]
+	}
+	_, colExtraGap := distributeSpace(container.MainAlign, availableSize[0], totalTrackW, K)
+
+	numRows := len(container.wrapLines)
+	var rowGrowBuf [32]float32
+	var rowGrow []float32
+	if numRows <= len(rowGrowBuf) {
+		rowGrow = rowGrowBuf[:numRows]
+	} else {
+		rowGrow = make([]float32, numRows)
+	}
+
+	// Pass A: X-stretch (Expand) + AspectRatio, compute row heights & rowGrow.
+	aspectChanged := false
+	var sumRowGrow, totalRowsH float32
+	for r := range numRows {
+		wl := &container.wrapLines[r]
+		var maxH, rGrow float32
+		for j := wl.start; j < wl.end; j++ {
+			ch := container.children[j]
+			if ch.Floats {
+				continue
+			}
+			span := clampSpan(ch.ColSpan, K)
+			cellW := float32(span-1) * (colGap + colExtraGap)
+			for c := ch.gridCol; c < ch.gridCol+span; c++ {
+				cellW += colW[c]
+			}
+			if ch.ExpandAcross {
+				target := cellW
+				if ch.MaxSize[0] > 0 && target > ch.MaxSize[0] {
+					target = ch.MaxSize[0]
+				}
+				ch.resolvedSize[0] = target
+				if ch.Grow == 0 && applyOutsideAspectRatio(ch, 0) {
+					aspectChanged = true
+				}
+			}
+			maxH = max(maxH, ch.resolvedSize[1])
+			if ch.Grow > rGrow {
+				rGrow = ch.Grow
+			}
+		}
+		wl.size = Vec2{totalTrackW, maxH}
+		rowGrow[r] = rGrow
+		sumRowGrow += rGrow
+		if r > 0 {
+			totalRowsH += rowGap
+		}
+		totalRowsH += maxH
+	}
+
+	// Pass B: distribute extra vertical space across growing rows.
+	if extraH := availableSize[1] - totalRowsH; extraH > 0 && sumRowGrow > 0 {
+		for r := range numRows {
+			if rowGrow[r] > 0 {
+				container.wrapLines[r].size[1] += extraH * (rowGrow[r] / sumRowGrow)
+			}
+		}
+	}
+
+	// Pass C: Y-stretch (Grow > 0) + AspectRatio.
+	for r := range numRows {
+		wl := &container.wrapLines[r]
+		rowH := wl.size[1]
+		for j := wl.start; j < wl.end; j++ {
+			ch := container.children[j]
+			if ch.Floats || ch.Grow <= 0 {
+				continue
+			}
+			ch.resolvedSize[1] = rowH
+			if !ch.ExpandAcross && applyOutsideAspectRatio(ch, 1) {
+				aspectChanged = true
+			}
+		}
+	}
+
+	var contentH float32
+	for r := range numRows {
+		if r > 0 {
+			contentH += rowGap
+		}
+		contentH += container.wrapLines[r].size[1]
+	}
+	container.ContentSize = Vec2{totalTrackW, contentH}
+	return aspectChanged
 }
 
 type HoverableArtifacts struct {
@@ -1897,6 +3299,28 @@ type HoverableArtifacts struct {
 // descendants cannot paint and the subtree is skipped. If it does not Clip,
 // children can still sit in the visible range (overflow, floats) and are
 // visited against the same ancestor clip.
+func collectContainerOffscreenArtifact(c *_Container) {
+	if c.glyphData != nil && c.glyphData.Len() > 0 {
+		ui.offscreenGlyphData = append(ui.offscreenGlyphData, c.glyphData)
+	} else if c.fontId > 0 && c.glyphId > 0 {
+		if key, ok := glyphKeyAt(c.fontId, c.glyphId, c.resolvedSize[1]); ok {
+			ui.offscreenGlyphKeys = append(ui.offscreenGlyphKeys, key)
+		}
+	}
+	if imgId := c.imageId; imgId != 0 {
+		touchImage(imgId)
+	} else if c.Image != 0 {
+		touchImage(c.Image)
+	}
+}
+
+func collectOffscreenArtifacts(c *_Container) {
+	collectContainerOffscreenArtifact(c)
+	for _, ch := range c.children {
+		collectOffscreenArtifacts(ch)
+	}
+}
+
 func collectFrameArtifacts(container *_Container, clipRect Rect, paint bool) {
 	container.accessOrder = ui.accessPaintOrder
 	ui.accessPaintOrder++
@@ -1909,19 +3333,41 @@ func collectFrameArtifacts(container *_Container, clipRect Rect, paint bool) {
 	}
 	skipChildren := len(container.children) == 0 || (container.Clip && screenEmpty)
 
-	// Shadow is drawn before this container's own clip and can spill into
-	// view from an otherwise empty ScreenRect. A transparency group must
-	// still wrap visible descendants when this box itself is off-screen.
-	skipOwn := screenEmpty && container.Shadow.Alpha == 0 &&
+	// Outer shadow is drawn before this container's own clip and can spill into
+	// view from an otherwise empty ScreenRect. Inset shadows stay inside the box.
+	// A transparency group must still wrap visible descendants when this box
+	// itself is off-screen.
+	_, shadowActive := resolvedShadowColor(container.Shadow)
+	outerShadow := shadowActive && !container.Shadow.Inset
+	insetShadow := shadowActive && container.Shadow.Inset
+	skipOwn := screenEmpty && !outerShadow &&
 		(skipChildren || container.Transparency == 0)
 	if skipOwn && skipChildren {
+		if paint {
+			collectOffscreenArtifacts(container)
+		}
 		return
+	}
+	if paint && skipOwn {
+		collectContainerOffscreenArtifact(container)
+	}
+
+	imgId := container.imageId
+	legacyImg := imgId != 0
+	if imgId == 0 {
+		imgId = container.Image
+	}
+	if !skipOwn && imgId != 0 {
+		touchImage(imgId)
 	}
 
 	var resolvedRect Rect
 	var clip2 ClipStackOp
 	var needPop, openedTransparency bool
+	var bt, br, bb, bl float32
+	var hasBorder bool
 	if paint && !skipOwn {
+		bt, br, bb, bl, hasBorder = effectiveBorderWidths(container.Border)
 		// Clip constrains later surfaces (text, descendants), not this node's
 		// own fill — ClipPush is applied after the fill is drawn. A childless
 		// node with no text has nothing to clip. Fill is skipped when it would
@@ -1929,11 +3375,13 @@ func collectFrameArtifacts(container *_Container, clipRect Rect, paint bool) {
 		emitKids := !skipChildren && len(container.children) > 0
 		hasText := container.glyphData != nil || len(container.paintRects) > 0
 		needClip := container.Clip && (emitKids || hasText)
-		fillVisual := container.Background[3] > 0 || container.Gradient != (Vec4{}) ||
-			container.imageId != 0 || (container.fontId > 0 && container.glyphId > 0)
-		needFill := fillVisual || needClip || (container.Transparency > 0 && (emitKids || hasText))
+		hasBg := container.Background[3] > 0 || container.Gradient != (Vec4{})
+		hasImg := imgId != 0
+		hasGlyph := container.fontId > 0 && container.glyphId > 0
+		fillVisual := hasBg || hasImg || hasGlyph
+		needFill := fillVisual || needClip || (container.Transparency > 0 && (emitKids || hasText || insetShadow))
 		openedTransparency = container.Transparency > 0 && needFill
-		needPop = needClip || openedTransparency || container.BorderWidth > 0
+		needPop = needClip || openedTransparency || hasBorder
 
 		var clip1 ClipStackOp
 		if needClip {
@@ -1945,7 +3393,7 @@ func collectFrameArtifacts(container *_Container, clipRect Rect, paint bool) {
 			Origin: container.resolvedOrigin,
 			Size:   container.resolvedSize,
 		}
-		if container.Shadow.Alpha > 0 {
+		if outerShadow {
 			blur := container.Shadow.Blur
 			unpadded := resolvedRect.Size
 			shRect := resolvedRect
@@ -1956,29 +3404,72 @@ func collectFrameArtifacts(container *_Container, clipRect Rect, paint bool) {
 
 			pushSurface(Surface{
 				Rect:       shRect,
-				ImageId:    _IMBlurShadow(unpadded, container.Corners, blur, container.Shadow.Alpha),
+				ImageId:    _IMBlurShadowSpec(unpadded, container.Corners, container.Shadow),
 				ImageScale: false,
 			})
 		}
 
 		if needFill {
-			// a bit of tolerance forwhen values in Gradient cause values in color2 to overshoot or undershoot
-			color2 := Vec4Add(container.Background, container.Gradient)
-			ClampColorVec(&color2)
+			if hasImg && !hasBg && !hasGlyph {
+				pushSurface(Surface{
+					Rect:            resolvedRect,
+					Corners:         container.Corners,
+					ImageId:         imgId,
+					ImageScale:      legacyImg,
+					ImageFit:        container.ImageFit,
+					ImageUV:         container.ImageUV,
+					ImageAlign:      container.ImageAlign,
+					ImageSlice:      container.ImageSlice,
+					ImageSliceScale: container.ImageSliceScale,
+					Clip:            clip1,
+					Transparency:    container.Transparency,
+				})
+			} else {
+				// a bit of tolerance for when values in Gradient cause values in color2 to overshoot or undershoot
+				color2 := Vec4Add(container.Background, container.Gradient)
+				ClampColorVec(&color2)
 
+				pushSurface(Surface{
+					Rect:         resolvedRect,
+					Color1:       container.Background,
+					Color2:       color2,
+					GradType:     container.GradType,
+					GradAngle:    container.GradAngle,
+					GradOffset:   container.GradOffset,
+					Corners:      container.Corners,
+					FontId:       container.fontId,
+					GlyphId:      container.glyphId,
+					GlyphOffset:  container.glyphOffset,
+					Clip:         clip1,
+					Transparency: container.Transparency,
+				})
+				if hasImg {
+					// When needClip is true, the parent ClipPush already clips this
+					// surface to (resolvedRect, container.Corners); omit redundant Corners.
+					imgCorners := container.Corners
+					if needClip {
+						imgCorners = Vec4{}
+					}
+					pushSurface(Surface{
+						Rect:            resolvedRect,
+						Corners:         imgCorners,
+						ImageId:         imgId,
+						ImageScale:      legacyImg,
+						ImageFit:        container.ImageFit,
+						ImageUV:         container.ImageUV,
+						ImageAlign:      container.ImageAlign,
+						ImageSlice:      container.ImageSlice,
+						ImageSliceScale: container.ImageSliceScale,
+					})
+				}
+			}
+		}
+
+		if insetShadow {
 			pushSurface(Surface{
-				Rect:    resolvedRect,
-				Color1:  container.Background,
-				Color2:  color2,
-				Corners: container.Corners,
-
-				ImageId:      container.imageId,
-				ImageScale:   true,
-				FontId:       container.fontId,
-				GlyphId:      container.glyphId,
-				GlyphOffset:  container.glyphOffset,
-				Clip:         clip1,
-				Transparency: container.Transparency,
+				Rect:       resolvedRect,
+				ImageId:    _IMBlurShadowSpec(resolvedRect.Size, container.Corners, container.Shadow),
+				ImageScale: false,
 			})
 		}
 
@@ -1986,6 +3477,9 @@ func collectFrameArtifacts(container *_Container, clipRect Rect, paint bool) {
 	}
 
 	if !skipOwn && !container.ClickThrough {
+		if container.fromDismissablePopup {
+			ui.hasActivePopup = true
+		}
 		g.Append(&ui.hoverables, HoverableArtifacts{
 			Rect:      container.ScreenRect,
 			Container: container,
@@ -2017,23 +3511,38 @@ func collectFrameArtifacts(container *_Container, clipRect Rect, paint bool) {
 		for _, child := range children {
 			collectFrameArtifacts(child, nextClip, paint)
 		}
+	} else if paint {
+		for _, child := range container.children {
+			collectOffscreenArtifacts(child)
+		}
 	}
 
 	if needPop {
 		// A zero-width surface is a fill, so clip/transparency closers carry
 		// no paint unless this container has a visible border.
 		var borderColor Vec4
-		if container.BorderWidth > 0 {
+		var stroke float32
+		var stroke4 Vec4
+		var borderStyle BorderStyle
+		if hasBorder {
 			borderColor = container.BorderColor
+			borderStyle = container.BorderStyle
+			if bt == br && br == bb && bb == bl {
+				stroke = bt
+			} else {
+				stroke = max(max(bt, br), max(bb, bl))
+				stroke4 = Vec4{bt, br, bb, bl}
+			}
 		}
 		pushSurface(Surface{
-			Rect:    resolvedRect,
-			Color1:  borderColor,
-			Color2:  borderColor,
-			Corners: container.Corners,
-			Stroke:  container.BorderWidth,
-			Clip:    clip2,
-
+			Rect:            resolvedRect,
+			Color1:          borderColor,
+			Color2:          borderColor,
+			Corners:         container.Corners,
+			Stroke:          stroke,
+			Stroke4:         stroke4,
+			BorderStyle:     borderStyle,
+			Clip:            clip2,
 			PopTransparency: openedTransparency,
 		})
 	}
@@ -2044,10 +3553,20 @@ func emitTextRuns(c *_Container) {
 		return
 	}
 	origin := c.resolvedOrigin
+	padL := c.Padding[PAD_LEFT]
+	padR := c.Padding[PAD_RIGHT]
+	avail := c.resolvedSize[0] - padL - padR
+	runW := c.textRunWidth
+	if runW <= 0 && c.glyphData != nil {
+		for i := range c.glyphData.glyphs {
+			runW += c.glyphData.glyphs[i].Rect.Size[0]
+		}
+	}
+	alignX := (avail - runW) * alignF(c.MainAlign)
 	for i := range c.paintRects {
 		r := &c.paintRects[i]
 		pushSurface(Surface{
-			Rect:   Rect{Origin: Vec2Add(origin, r.Origin), Size: r.Size},
+			Rect:   Rect{Origin: Vec2{origin[0] + alignX + r.Origin[0], origin[1] + r.Origin[1]}, Size: r.Size},
 			Color1: r.Color,
 			Color2: r.Color,
 		})
@@ -2055,19 +3574,9 @@ func emitTextRuns(c *_Container) {
 	if c.glyphData == nil || c.glyphData.Len() == 0 {
 		return
 	}
-	padL := c.Padding[PAD_LEFT]
-	padR := c.Padding[PAD_RIGHT]
 	padT := c.Padding[PAD_TOP]
-	avail := c.resolvedSize[0] - padL - padR
-	x := padL - c.ScrollOffset[0]
+	x := padL - c.ScrollOffset[0] + alignX
 	y := padT - c.ScrollOffset[1]
-	runW := c.textRunWidth
-	if runW <= 0 {
-		for i := range c.glyphData.glyphs {
-			runW += c.glyphData.glyphs[i].Rect.Size[0]
-		}
-	}
-	x += (avail - runW) * alignF(c.MainAlign)
 	ox := origin[0] + x
 	oy := origin[1] + y
 	pushSurface(Surface{
@@ -2132,11 +3641,76 @@ func AutoFocus() {
 	}
 }
 
+// AutoFocusOn requests focus for id on its first render when no focus target
+// has been claimed this frame (e.g. letting an AutoFocus body field win over
+// a dialog's default button).
+func AutoFocusOn(id ContainerId) {
+	n := resolveIdent(id)
+	if n != nil && n.rdFrame != ui.FrameNumber-1 && ui.nextFocused == nil {
+		ui.focusVisible = false
+		ui.nextFocused = n
+	}
+}
+
 func stealFocusOnMount() {
 	if FirstRender() {
+		restore := ui.nextFocused
+		if restore == nil {
+			restore = ui.focused
+		}
+		ui.focusTrapStack = append(ui.focusTrapStack, focusTrapEntry{
+			trap:         ui.current.node,
+			restore:      restore,
+			focusVisible: ui.focusVisible,
+		})
 		ui.focused = nil
 		ui.nextFocused = nil
 		ui.trapMountedThisFrame = true
+	}
+}
+
+func restoreUnmountedFocusTraps() {
+	if len(ui.focusTrapStack) == 0 {
+		return
+	}
+	popped := false
+	var candidate *focusTrapEntry
+	for len(ui.focusTrapStack) > 0 {
+		topIdx := len(ui.focusTrapStack) - 1
+		top := ui.focusTrapStack[topIdx]
+		if !top.trap.detached && top.trap.visitFrame == ui.FrameNumber {
+			break
+		}
+		ui.focusTrapStack[topIdx] = focusTrapEntry{}
+		ui.focusTrapStack = ui.focusTrapStack[:topIdx]
+		popped = true
+		if top.restore != nil && !top.restore.detached &&
+			top.restore.frameContainerNum == ui.FrameNumber &&
+			top.restore.frameContainer != nil && top.restore.frameContainer.Focusable &&
+			(ui.frameFocusTrap == nil || top.restore.focusTrapOwner == ui.frameFocusTrap) {
+			entry := top
+			candidate = &entry
+		}
+	}
+	if !popped {
+		return
+	}
+	if ui.nextFocused != nil && !ui.nextFocused.detached &&
+		ui.nextFocused.frameContainerNum == ui.FrameNumber &&
+		(ui.frameFocusTrap == nil || ui.nextFocused.focusTrapOwner == ui.frameFocusTrap) {
+		return
+	}
+	if candidate != nil {
+		ui.focused = candidate.restore
+		ui.nextFocused = candidate.restore
+		ui.focusVisible = candidate.focusVisible
+		RequestNextFrame()
+		return
+	}
+	if ui.focused != nil && (ui.focused.detached || ui.focused.frameContainerNum != ui.FrameNumber) {
+		ui.focused = nil
+		ui.nextFocused = nil
+		ui.focusVisible = false
 	}
 }
 
@@ -2414,6 +3988,17 @@ func IdIsHovered(id ContainerId) bool {
 	return n != nil && slices.Contains(ui.hoverList, n)
 }
 
+// IdHoverDepth returns the 0-based depth of id in the current hover stack
+// (0 = topmost/innermost directly hovered container, 1 = its parent, ...), or
+// -1 if id is not currently hovered.
+func IdHoverDepth(id ContainerId) int {
+	n := resolveIdent(id)
+	if n == nil {
+		return -1
+	}
+	return slices.Index(ui.hoverList, n)
+}
+
 // IsIdHoveredDirectly reports whether the container with the given handle is the
 // topmost hovered container — nothing else is drawn over it at the pointer.
 func IsIdHoveredDirectly(id ContainerId) bool {
@@ -2499,39 +4084,131 @@ func TouchById(id uint32) (TouchInfo, bool) {
 	return TouchInfo{}, false
 }
 
-// IsClicked reports whether the current container was clicked this frame — it is
-// hovered and the mouse went down.
+func validMouseButton(btn MouseButton) bool {
+	return btn <= MouseTertiary
+}
+
+// MarkSecondaryTarget marks the container identified by id (or the current
+// container when id is nil) as handling secondary (right-click) input this
+// frame so HasSecondaryTargetAt suppresses browser native context menus over it.
+// Safe to call after children are added (unlike ModAttrs).
+func MarkSecondaryTarget(id ContainerId) {
+	if id == nil {
+		if ui.current != nil {
+			ui.current.SecondaryTarget = true
+		}
+		return
+	}
+	if n := resolveIdent(id); n != nil && n.frameContainer != nil && n.frameContainerNum == ui.FrameNumber {
+		n.frameContainer.SecondaryTarget = true
+	}
+}
+
+// HasSecondaryTargetAt reports whether a secondary click at pt targets a
+// container marked SecondaryTarget (e.g. via ContextMenu or secondary click
+// helpers) or arrives while a dismissable popup (Modal, MenuButton, PopupPanel,
+// ContextMenu) is active. Web backends use this in their contextmenu listener.
+func HasSecondaryTargetAt(pt Vec2) bool {
+	if ui.hasActivePopup {
+		return true
+	}
+	for _, hoverable := range slices.Backward(ui.hoverables) {
+		if RectContainsPoint(hoverable.Rect, pt) {
+			for c := hoverable.Container; c != nil; c = c.parent {
+				if !c.ClickThrough && c.SecondaryTarget {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	return false
+}
+
+// IsClicked reports whether the current container received a primary mouse click
+// this frame — it is hovered and the primary mouse button went down.
 func IsClicked() bool {
-	return IsHovered() && ui.Host.FrameInput.Mouse.Has(MouseClick)
+	return IsClickedButton(MousePrimary)
+}
+
+// IsClickedButton reports whether the current container received a mouse-down
+// event for btn this frame while hovered.
+func IsClickedButton(btn MouseButton) bool {
+	if btn == MouseSecondary {
+		ui.current.SecondaryTarget = true
+	}
+	return IsHovered() && ui.Host.FrameInput.Mouse.Has(MouseClick) && ui.Host.Input.MouseButton == btn
+}
+
+// IsSecondaryClicked reports whether the current container received a secondary
+// (right-button) mouse-down event this frame while hovered.
+func IsSecondaryClicked() bool {
+	return IsClickedButton(MouseSecondary)
 }
 
 // IsDoubleClicked reports whether this frame's click is the second (or
-// later) click of a streak on the current container. Note the first click
+// later) primary click of a streak on the current container. Note the first click
 // of the pair fires IsClicked on its own frame — the standard select-then-
 // escalate pattern (click selects, double-click acts) needs no special
 // handling for that.
 func IsDoubleClicked() bool {
-	return IsHovered() && ui.Host.FrameInput.Mouse.Has(MouseClick) && ui.Host.FrameInput.ClickCount >= 2
+	return IsDoubleClickedButton(MousePrimary)
 }
 
-// IdIsClicked reports whether the container with the given handle was clicked
-// this frame.
+// IsDoubleClickedButton reports whether this frame's click is the second (or
+// later) click of a same-button streak for btn on the current container.
+func IsDoubleClickedButton(btn MouseButton) bool {
+	if btn == MouseSecondary {
+		ui.current.SecondaryTarget = true
+	}
+	return IsHovered() && ui.Host.FrameInput.Mouse.Has(MouseClick) &&
+		ui.Host.Input.MouseButton == btn && ui.Host.FrameInput.ClickCount >= 2
+}
+
+// IdIsClicked reports whether the container with the given handle received a
+// primary mouse click this frame.
 func IdIsClicked(id ContainerId) bool {
-	return IdIsHovered(id) && ui.Host.FrameInput.Mouse.Has(MouseClick)
+	return IdIsClickedButton(id, MousePrimary)
 }
 
-func setActive() {
-	ui.active = ui.current.node
+// IdIsClickedButton reports whether the container with the given handle received
+// a mouse-down event for btn this frame.
+func IdIsClickedButton(id ContainerId, btn MouseButton) bool {
+	if btn == MouseSecondary {
+		MarkSecondaryTarget(id)
+	}
+	return IdIsHovered(id) && ui.Host.FrameInput.Mouse.Has(MouseClick) && ui.Host.Input.MouseButton == btn
 }
 
-func unsetActive() {
-	ui.active = nil
+func setActiveButton(btn MouseButton) {
+	if !validMouseButton(btn) {
+		return
+	}
+	ui.active[btn] = ui.current.node
+	ui.activeContainer[btn] = ui.current
 }
 
-// IsActive reports whether the current container is the active one — the target
-// that captured the pointer on mouse-down and is holding it until release.
+func unsetActiveButton(btn MouseButton) {
+	if !validMouseButton(btn) {
+		return
+	}
+	ui.active[btn] = nil
+	ui.activeContainer[btn] = nil
+}
+
+// IsActive reports whether the current container holds primary mouse capture —
+// the target that captured the primary button on mouse-down until release.
 func IsActive() bool {
-	return ui.active != nil && ui.active == ui.current.node
+	return IsActiveButton(MousePrimary)
+}
+
+// IsActiveButton reports whether the current container holds mouse capture for
+// button btn.
+func IsActiveButton(btn MouseButton) bool {
+	if !validMouseButton(btn) {
+		return false
+	}
+	return ui.active[btn] != nil && ui.active[btn] == ui.current.node
 }
 
 // CurrentId returns the current container's identity handle: an opaque, stable,

@@ -11,8 +11,8 @@ import (
 )
 
 func TestQuadLayout(t *testing.T) {
-	if unsafe.Sizeof(Quad{}) != 64 {
-		t.Fatalf("Quad size %d want 64 (C GPUQuad)", unsafe.Sizeof(Quad{}))
+	if unsafe.Sizeof(Quad{}) != 80 {
+		t.Fatalf("Quad size %d want 80 (C GPUQuad)", unsafe.Sizeof(Quad{}))
 	}
 	if unsafe.Sizeof(Batch{}) != 168 {
 		t.Fatalf("Batch size %d want 168 (C GPUBatch)", unsafe.Sizeof(Batch{}))
@@ -190,4 +190,97 @@ func TestExternalImageImportCachedByGeneration(t *testing.T) {
 	if imports != 2 {
 		t.Fatalf("imports = %d, want 2 after generation bump", imports)
 	}
+}
+
+func TestBatch5BDrawListModesAnd9SliceSingleBatch(t *testing.T) {
+	if gpu.image == nil {
+		gpu.init()
+	}
+
+	// 1. Copy premultiplied translucent RGBA without double-premultiplication.
+	src := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	// 50% translucent red in premultiplied RGBA: R=128, G=0, B=0, A=128.
+	for i := 0; i < len(src.Pix); i += 4 {
+		src.Pix[i+0] = 128
+		src.Pix[i+1] = 0
+		src.Pix[i+2] = 0
+		src.Pix[i+3] = 128
+	}
+	dst := make([]byte, len(src.Pix))
+	copyImageRGBA(src, dst)
+	if dst[0] != 128 || dst[3] != 128 {
+		t.Fatalf("copyImageRGBA altered premultiplied pixel: got (%d,%d,%d,%d) want (128,0,0,128)",
+			dst[0], dst[1], dst[2], dst[3])
+	}
+
+	// 2. Radial gradient emits texFillRadial with centered Param.
+	var b builder
+	c1 := shirei.Vec4{0, 100, 50, 1}
+	c2 := shirei.Vec4{240, 100, 50, 1}
+	b.build([]shirei.Surface{{
+		Rect:     shirei.Rect{Size: shirei.Vec2{100, 50}},
+		Color1:   c1,
+		Color2:   c2,
+		GradType: shirei.GradRadial,
+	}}, nil, 1, 100, 50)
+	if len(b.batches) != 1 || b.batches[0].TexKind != texFillRadial {
+		t.Fatalf("radial fill batch = %+v, want 1 texFillRadial batch", b.batches)
+	}
+	q := b.quads[0]
+	if q.P0 != -1 || q.P1 != -1 || q.P2 != 2 || q.P3 != 2 {
+		t.Fatalf("centered radial quad Param = (%v,%v,%v,%v) want (-1,-1,2,2)", q.P0, q.P1, q.P2, q.P3)
+	}
+
+	// 3. Rounded dashed border emits texDashCorner quads for all 4 corners.
+	b.build([]shirei.Surface{{
+		Rect:        shirei.Rect{Size: shirei.Vec2{100, 60}},
+		Color1:      c1,
+		Color2:      c1,
+		Corners:     shirei.N4(12),
+		Stroke:      2,
+		BorderStyle: shirei.BorderDashed,
+	}}, nil, 1, 100, 60)
+	dashCorners := 0
+	for _, batch := range b.batches {
+		if batch.TexKind == texDashCorner {
+			dashCorners += int(batch.Count)
+		}
+	}
+	if dashCorners != 4 {
+		t.Fatalf("rounded dashed border texDashCorner count = %d, want 4", dashCorners)
+	}
+
+	// 4. 9-slice image emits 9 quads merged into 1 single texImage batch with half-texel UV inset on middle cells.
+	sliceImg := image.NewRGBA(image.Rect(0, 0, 30, 30))
+	for i := 3; i < len(sliceImg.Pix); i += 4 {
+		sliceImg.Pix[i] = 255
+	}
+	const sliceKey = "test-drawlist-9slice"
+	sliceID := shirei.UseImage(sliceKey, sliceImg)
+	defer shirei.ReleaseImage(sliceKey)
+	gpu.image[sliceID] = gpuImg{gen: shirei.LookupImage(sliceID).Generation, w: 30, h: 30}
+	defer delete(gpu.image, sliceID)
+
+	b.build([]shirei.Surface{{
+		Rect:       shirei.Rect{Size: shirei.Vec2{120, 80}},
+		ImageId:    sliceID,
+		ImageSlice: shirei.Vec4{6, 6, 6, 6},
+	}}, nil, 1, 120, 80)
+	if len(b.batches) != 1 || b.batches[0].TexKind != texImage || b.batches[0].Count != 9 {
+		t.Fatalf("9-slice batches = %+v, want 1 texImage batch with 9 quads", b.batches)
+	}
+	// Center cell (index 4: col=1, row=1) must have half-texel seam inset on both U and V.
+	center := b.quads[4]
+	wantU := float32(6.5) / 30.0
+	wantUW := float32(17.0) / 30.0
+	if abs32(center.U-wantU) > 1e-5 || abs32(center.UW-wantUW) > 1e-5 {
+		t.Fatalf("9-slice center U/UW = (%v, %v) want (%v, %v)", center.U, center.UW, wantU, wantUW)
+	}
+}
+
+func abs32(v float32) float32 {
+	if v < 0 {
+		return -v
+	}
+	return v
 }

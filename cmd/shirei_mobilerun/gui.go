@@ -90,11 +90,11 @@ func RootView() {
 			Container(Attrs(Row, CrossMid, Gap(8)), func() {
 				switch {
 				case pkgsErr != nil && len(pkgs) == 0:
-					ButtonExt(current, ButtonAttrs{Icon: TypArrowSortedDown, Disabled: true}, DefaultButtonLook())
+					ButtonExt(current, ButtonAttrs{Icon: IcoChevronDown, Disabled: true}, DefaultButtonLook())
 				case !pkgsReady && len(pkgs) == 0:
-					ButtonExt("Scanning for package main…", ButtonAttrs{Icon: TypArrowSortedDown, Disabled: true}, DefaultButtonLook())
+					ButtonExt("Scanning for package main…", ButtonAttrs{Icon: IcoChevronDown, Disabled: true}, DefaultButtonLook())
 				case pkgsReady && len(pkgs) == 0:
-					ButtonExt("No package main found", ButtonAttrs{Icon: TypArrowSortedDown, Disabled: true}, DefaultButtonLook())
+					ButtonExt("No package main found", ButtonAttrs{Icon: IcoChevronDown, Disabled: true}, DefaultButtonLook())
 				default:
 					MenuButton(MenuIcon, current, func() {
 						// Opt into typeahead (MenuFilterQuery); long package lists are searchable.
@@ -117,7 +117,7 @@ func RootView() {
 						}
 					})
 				}
-				if ButtonExt("", ButtonAttrs{Icon: SymRefresh, Disabled: runner.IsBusy()}, DefaultButtonLook()) {
+				if ButtonExt("", ButtonAttrs{Icon: IcoRefreshCw, Disabled: runner.IsBusy()}, DefaultButtonLook()) {
 					invalidatePackages()
 					ensureShireiPackages(wd)
 				}

@@ -190,13 +190,21 @@ func fileSelector(attrs FileSelectorAttrs, scheme ColorScheme, scrollBar ScrollB
 
 func fileSelectorRow(st *fileSelectorState, i int, abs, root string, accept func(string), style ListStyle) {
 	label := fileSelectorDisplay(root, abs)
-	Container(Attrs(AmendTextStyle(TextColorVec(style.Surface.Text)), Row, Expand, CrossMid, Pad2(5, 10), FixHeight(fileSelectorRowH), NoAnimate), func() {
-		if i == st.selected {
+	Container(Attrs(AmendTextStyle(TextColorVec(style.Surface.Text)), Row, Expand, CrossMid, Pad2(5, 10), FixHeight(fileSelectorRowH), NoAnimate, Cursor(CursorPointer)), func() {
+		clicked := PressAction()
+		isSel := i == st.selected
+		if IsActive() {
+			if isSel {
+				ModAttrs(BackgroundVec(pressedFillFromHover(style.Selected.Background, style.Selected.Background, style.Selected.Text)), AmendTextStyle(TextColorVec(style.Selected.Text)))
+			} else {
+				ModAttrs(BackgroundVec(pressedFillFromHover(style.Surface.Background, style.Hovered.Background, style.Surface.Text)), AmendTextStyle(TextColorVec(style.Hovered.Text)))
+			}
+		} else if isSel {
 			ModAttrs(BackgroundVec(style.Selected.Background), AmendTextStyle(TextColorVec(style.Selected.Text)))
 		} else if IsHovered() {
 			ModAttrs(BackgroundVec(style.Hovered.Background), AmendTextStyle(TextColorVec(style.Hovered.Text)))
 		}
-		if IsClicked() {
+		if clicked {
 			accept(abs)
 		}
 		Label(label, FontSize(12))

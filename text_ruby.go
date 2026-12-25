@@ -108,6 +108,8 @@ func produceRubySegments(runes []rune, base TextStyleAttrs, spans []StyleSpan) [
 		}
 		segments := produceShapedSegments(runes[from:to], d, style, local)
 		for i := range segments {
+			segments[i].runeStart += from
+			segments[i].runeEnd += from
 			for j := range segments[i].Glyphs {
 				g := &segments[i].Glyphs[j]
 				g.Cluster += int32(from)
@@ -145,6 +147,8 @@ func produceRubySegments(runes []rune, base TextStyleAttrs, spans []StyleSpan) [
 		bases := shape(r.from+1, r.separator, false)
 		readings := shape(r.separator+1, r.to-1, true)
 		group := GlyphsSegment{GlyphSegmentProps: bases[0].GlyphSegmentProps, ruby: readings}
+		group.runeStart = r.from
+		group.runeEnd = r.to
 		group.lineNo = lineNo
 		group.rubyOverhang = mainLTR
 		var baseWidth, readingWidth float32

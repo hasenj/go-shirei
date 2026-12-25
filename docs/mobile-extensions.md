@@ -259,7 +259,7 @@ import "go.hasen.dev/shirei/ext/camera"
 
 var photo *image.RGBA
 
-if Button(SymImage, "Take photo") {
+if Button(IcoImage, "Take photo") {
     camera.TakePhoto(&photo, func(err error) {
         shirei.Post(func() {
             if err == nil && photo != nil {

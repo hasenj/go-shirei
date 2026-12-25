@@ -94,6 +94,7 @@ func acquireMeasureUI() *UI {
 		identRoot:       newNode(nil, 0, nil),
 		frameStart:      time.Now(),
 		pendingCommands: make(map[_CommandKey]pendingCommand),
+		inMeasure:       true,
 	}
 	if n := len(measureUIPool); n > 0 {
 		old := measureUIPool[n-1]
@@ -166,9 +167,9 @@ func measureLocked(maxSize Vec2, fn FrameFn) Vec2 {
 		fn()
 
 		resolveSizeFromInside(root)
-		// Root preamble, same as RunFrameFn's.
+		// Pre-animation outside tree pass and root preamble, same as RunFrameFn's.
+		resolveTreeSizesFromOutside(root)
 		commitLayoutSizeAndDetectStale(root)
-		resolveSizesFromOutside(root)
 		// Clip against the max budget (or content size when unconstrained).
 		clip := maxSize
 		if clip[0] <= 0 {

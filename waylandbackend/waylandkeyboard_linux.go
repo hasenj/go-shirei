@@ -3,14 +3,18 @@
 package waylandbackend
 
 import (
+	"os"
+	"time"
+	"unicode/utf8"
+
 	wos "go.hasen.dev/shirei/internal/wayland/os"
 	"go.hasen.dev/shirei/internal/wayland/wl"
 	"go.hasen.dev/shirei/internal/wayland/wlclient"
 	xkb "go.hasen.dev/shirei/internal/wayland/xkbcommon"
-	"time"
 
 	g "go.hasen.dev/generic"
 	"go.hasen.dev/shirei"
+	"go.hasen.dev/shirei/internal/deadkey"
 	"go.hasen.dev/shirei/internal/qwerty"
 )
 
@@ -26,6 +30,9 @@ var (
 	xkbContext       *xkb.Context
 	xkbKeymap        *xkb.Keymap
 	xkbState         *xkb.State
+	xkbComposeTable  *xkb.ComposeTable
+	xkbComposeState  *xkb.ComposeState
+	deadComposer     deadkey.Composer
 )
 
 // Bits of the serialized xkb modifier mask (standard keymaps use the X11
@@ -37,6 +44,38 @@ const (
 	wlModSuper = 1 << 6
 )
 
+func initCompose() {
+	if xkbComposeState != nil || xkbContext == nil {
+		return
+	}
+	var locales []string
+	for _, env := range []string{"LC_ALL", "LC_CTYPE", "LANG"} {
+		if v := os.Getenv(env); v != "" && v != "C" && v != "POSIX" {
+			locales = append(locales, v)
+			break
+		}
+	}
+	locales = append(locales, "en_US.UTF-8")
+	for _, loc := range locales {
+		if tbl := xkbContext.ComposeTableNewFromLocale(loc, xkb.ComposeCompileNoFlags); tbl != nil {
+			if st := xkb.ComposeStateNew(tbl, xkb.ComposeStateNoFlags); st != nil {
+				xkbComposeTable = tbl
+				xkbComposeState = st
+				return
+			}
+		}
+	}
+}
+
+func resetCompose() {
+	if xkbComposeState != nil {
+		if !xkbComposeState.Reset() && xkbComposeTable != nil {
+			xkbComposeState = xkb.ComposeStateNew(xkbComposeTable, xkb.ComposeStateNoFlags)
+		}
+	}
+	deadComposer.Reset()
+}
+
 // ensureKeyboard attaches a wl_keyboard listener once the seat advertises one.
 func ensureKeyboard() {
 	if keyboard != nil {
@@ -45,6 +84,7 @@ func ensureKeyboard() {
 	if xkbContext == nil {
 		xkbContext = xkb.ContextNew(xkb.ContextNoFlags)
 	}
+	initCompose()
 	kb, err := seat.GetKeyboard()
 	if err != nil {
 		return
@@ -79,6 +119,7 @@ func (*handler) HandleKeyboardKeymap(ev wl.KeyboardKeymapEvent) {
 		return
 	}
 	xkbKeymap, xkbState = km, st
+	resetCompose()
 }
 
 // HandleKeyboardModifiers feeds the serialized modifier state into xkb (so text
@@ -171,6 +212,7 @@ func (*handler) HandleKeyboardLeave(ev wl.KeyboardLeaveEvent) {
 	shirei.GetInputState().DownKeys = shirei.GetInputState().DownKeys[:0]
 	shirei.GetInputState().Modifiers = 0
 	clearComposition()
+	resetCompose()
 	currentWindow.dirty = true
 	wlDebug("keyboard leave %q", w.winTitle)
 }
@@ -251,11 +293,42 @@ func onKey(code, keysym uint32, down bool) {
 		}
 	}
 	if !down || composing {
+		if composing {
+			resetCompose()
+		}
 		return
 	}
 	// Suppress text for shortcut combos and control characters (delivered as Key).
 	if shirei.GetInputState().Modifiers&(shirei.ModCtrl|shirei.ModCmd|shirei.ModAlt) != 0 {
+		resetCompose()
 		return
+	}
+	if xkbComposeState != nil {
+		xkbComposeState.Feed(keysym)
+		switch xkbComposeState.GetStatus() {
+		case xkb.ComposeComposing, xkb.ComposeCancelled:
+			return
+		case xkb.ComposeComposed:
+			if s := string(xkbComposeState.GetUtf8()); s != "" {
+				if r, _ := utf8.DecodeRuneInString(s); r >= 0x20 && r != 0x7f {
+					appendPendingText(s)
+				}
+			} else if r := rune(xkb.KeysymToUtf32(xkbComposeState.GetOneSym())); r >= 0x20 && r != 0x7f {
+				appendPendingText(string(r))
+			}
+			return
+		}
+	} else {
+		baseRune := rune(xkbState.KeyGetUtf32(code))
+		if baseRune < 0x20 || baseRune == 0x7f {
+			baseRune = 0
+		}
+		if out, consumed := deadComposer.Feed(keysym, baseRune); consumed {
+			if out != "" {
+				appendPendingText(out)
+			}
+			return
+		}
 	}
 	// Plain typing: xkb utf32. Accumulate so multi-key frames keep all
 	// characters (assign would drop earlier ones, same class of bug as Win32 W0).

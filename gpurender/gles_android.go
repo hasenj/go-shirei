@@ -15,6 +15,7 @@ precision highp float;
 precision highp int;
 in vec4 vColor;
 in vec4 vColor2;
+in vec4 vParam;
 in vec2 vUV;
 in vec2 vCorner;
 uniform uint mode;
@@ -57,11 +58,13 @@ void main() {
     vec2 dev = vec2(local.x, sceneY);
     vec4 outc;
     if (mode == 0u) {
-        vec4 c = mix(vColor, vColor2, vCorner.y);
+        float t = clamp(vParam.x + vCorner.x * vParam.y + vCorner.y * vParam.z, 0.0, 1.0);
+        vec4 c = mix(vColor, vColor2, t);
         outc = vec4(c.rgb * c.a, c.a);
     } else if (mode == 1u) {
         float cov = texture(tex, vUV).r;
-        vec4 c = mix(vColor, vColor2, vCorner.y);
+        float t = clamp(vParam.x + vCorner.x * vParam.y + vCorner.y * vParam.z, 0.0, 1.0);
+        vec4 c = mix(vColor, vColor2, t);
         float a = c.a * cov;
         outc = vec4(c.rgb * a, a);
     } else if (mode == 3u || mode == 4u) {
@@ -88,6 +91,47 @@ void main() {
         vec4 stUV = stMat * vec4(vUV.x, 1.0 - vUV.y, 0.0, 1.0);
         vec4 t = texture(texOES, stUV.xy);
         outc = vec4(t.rgb * vColor.a, vColor.a);
+    } else if (mode == 6u) {
+        float t = clamp(length(vParam.xy + vCorner * vParam.zw), 0.0, 1.0);
+        vec4 c = mix(vColor, vColor2, t);
+        outc = vec4(c.rgb * c.a, c.a);
+    } else if (mode == 7u) {
+        float cov = texture(tex, vUV).r;
+        float t = clamp(length(vParam.xy + vCorner * vParam.zw), 0.0, 1.0);
+        vec4 c = mix(vColor, vColor2, t);
+        float a = c.a * cov;
+        outc = vec4(c.rgb * a, a);
+    } else if (mode == 8u) {
+        vec2 p = vUV;
+        float rad = vColor2.x;
+        float sH = vColor2.y;
+        float sV = vColor2.z;
+        float startPhase = vColor2.w;
+        float dashLen = vParam.x;
+        float gapLen = vParam.y;
+        float signedRMid = vParam.z;
+        float covOut = clamp(0.5 - (length(p) - rad), 0.0, 1.0);
+        float rx = max(0.0, rad - sH);
+        float ry = max(0.0, rad - sV);
+        float covIn = 1.0;
+        if (rx > 0.0 && ry > 0.0) {
+            vec2 ab = vec2(rx, ry);
+            float k0 = length(p / ab);
+            float k1 = length(p / (ab * ab));
+            float dIn = (k0 < 1e-5) ? -min(rx, ry) : (k0 * (k0 - 1.0)) / max(k1, 1e-5);
+            covIn = clamp(0.5 + dIn, 0.0, 1.0);
+        }
+        float ringCov = clamp(covOut + covIn - 1.0, 0.0, 1.0);
+        float theta = (signedRMid >= 0.0) ? atan(p.y, p.x) : atan(p.x, p.y);
+        float arcDist = startPhase + theta * abs(signedRMid);
+        float period = max(dashLen + gapLen, 1e-5);
+        float halfDash = 0.5 * dashLen;
+        float halfPer = 0.5 * period;
+        float xMod = arcDist - halfDash + halfPer;
+        float u = xMod - period * floor(xMod / period) - halfPer;
+        float covDash = clamp(0.5 - (abs(u) - halfDash), 0.0, 1.0);
+        float a = vColor.a * ringCov * covDash;
+        outc = vec4(vColor.rgb * a, a);
     } else {
         vec4 t = texture(tex, vUV);
         outc = t * vColor.a;

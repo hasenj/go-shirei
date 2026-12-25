@@ -155,7 +155,6 @@ func RootView() {
 			boardRow()
 		}
 		ScrollBars()
-		ScrollBarExt(ScrollBarAttrs{Horizontal: true})
 	})
 	if newGameOpen {
 		newGameDialog()
@@ -190,7 +189,7 @@ func tabBar() {
 				}
 			}
 		}, func() {
-			if CtrlButton(SymPlus, "New", true) {
+			if CtrlButton(IcoPlus, "New", true) {
 				openNewGame()
 			}
 		})

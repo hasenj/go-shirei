@@ -142,13 +142,25 @@ func TestSetCompositionUTF16PlacesCursorAtEnd(t *testing.T) {
 	resetTextInputForTest()
 
 	u16 := utf16.Encode([]rune("a🍣b"))
-	setCompositionUTF16(u16)
+	setCompositionUTF16(u16, -1)
 
 	if got := shirei.GetInputState().Composition; got != "a🍣b" {
 		t.Fatalf("composition = %q, want %q", got, "a🍣b")
 	}
 	if got := shirei.GetInputState().CompositionSel; got != [2]int{3, 3} {
 		t.Fatalf("composition sel = %v, want [3 3]", got)
+	}
+
+	// Mid-preedit cursor after surrogate pair (UTF-16 unit offset 3 -> rune 2).
+	setCompositionUTF16(u16, 3)
+	if got := shirei.GetInputState().CompositionSel; got != [2]int{2, 2} {
+		t.Fatalf("mid-preedit composition sel = %v, want [2 2]", got)
+	}
+
+	// Cursor at start of preedit.
+	setCompositionUTF16(u16, 0)
+	if got := shirei.GetInputState().CompositionSel; got != [2]int{0, 0} {
+		t.Fatalf("start-preedit composition sel = %v, want [0 0]", got)
 	}
 }
 

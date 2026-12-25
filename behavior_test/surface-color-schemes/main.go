@@ -34,7 +34,7 @@ func view() {
 		AssignAccess()
 		Container(Attrs(Row, Gap(8)), func() {
 			styles["toolbar"] = GetAttrs().TextStyle
-			Icon(SymGrid)
+			Icon(IcoLayoutGrid)
 			Label("Toolbar: nested text and icon")
 		})
 	})

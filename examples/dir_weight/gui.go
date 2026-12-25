@@ -42,7 +42,7 @@ func TabBar() {
 		}
 	}, func() {
 		NextAccessName("new_scan")
-		if ButtonExt("New scan", ButtonAttrs{Icon: TypPlus}, ButtonLook{TextSize: 11, PadScale: .8}) {
+		if ButtonExt("New scan", ButtonAttrs{Icon: IcoPlus}, ButtonLook{TextSize: 11, PadScale: .8}) {
 			openNewScanModal()
 		}
 	})
@@ -117,7 +117,7 @@ func ScanResultPanel() {
 						}
 					})
 					Container(Attrs(Row, Expand, CrossMid, Gap(8)), func() {
-						if CtrlButton(SymCopy, "Copy details", true) {
+						if CtrlButton(IcoCopy, "Copy details", true) {
 							lines := make([]string, len(s.readErrors))
 							for i, err := range s.readErrors {
 								lines[i] = err.Error()
@@ -139,7 +139,7 @@ func ScanResultPanel() {
 func ScanToolbar(s *Scanner) {
 	Container(Attrs(Expand, Gap(10), Pad2(12, 16), UseSurface(SurfacePanel)), func() {
 		Container(Attrs(Row, CrossMid, Expand, Gap(10)), func() {
-			Icon(TypFolderOpen, FontSize(18), TextColorVec(CurrentColorScheme.FocusRing))
+			Icon(IcoFolderOpen, FontSize(18), TextColorVec(CurrentColorScheme.FocusRing))
 			Container(Attrs(Row, CrossMid, Grow(1), Extrinsic, Expand, Clip), func() { Label(s.rootPath, FontSize(14), FontWeight(WeightSemibold)) })
 			if s.root != nil {
 				NextAccessName("scan_total")
@@ -150,12 +150,12 @@ func ScanToolbar(s *Scanner) {
 				})
 			}
 			NextAccessName("rescan_all")
-			if ButtonExt("Rescan all", ButtonAttrs{Icon: SymRefresh, Disabled: s.state != Done || s.deleteBusy}, ButtonLook{TextSize: 12, PadScale: 1}) {
+			if ButtonExt("Rescan all", ButtonAttrs{Icon: IcoRefreshCw, Disabled: s.state != Done || s.deleteBusy}, ButtonLook{TextSize: 12, PadScale: 1}) {
 				rescanDirectory(s, s.root)
 			}
 		})
 		Container(Attrs(Row, CrossMid, Expand, Gap(10)), func() {
-			Icon(SymSearch, TextColorVec(CurrentColorScheme.List.Muted))
+			Icon(IcoSearch, TextColorVec(CurrentColorScheme.List.Muted))
 			Container(Attrs(Grow(1), Extrinsic, FixHeight(28)), func() {
 				attrs := DefaultTextInputAttrs()
 				attrs.NoAutoFocus, attrs.Depth = true, 0
@@ -263,9 +263,9 @@ func SizeTreeRow(s *Scanner, entry *ScanEntry, flat bool, total int, width f32) 
 						if button.FocusVisible {
 							ModAttrs(BorderWidth(1), BorderColorVec(CurrentColorScheme.FocusRing))
 						}
-						icon := SymRight
+						icon := IcoChevronRight
 						if entry.Expanded {
-							icon = SymDown
+							icon = IcoChevronDown
 						}
 						Icon(icon, FontSize(15))
 					})
@@ -273,9 +273,9 @@ func SizeTreeRow(s *Scanner, entry *ScanEntry, flat bool, total int, width f32) 
 			} else {
 				Spacer(32)
 			}
-			icon := TypDocument
+			icon := IcoFileText
 			if entry.IsDir {
-				icon = TypFolder
+				icon = IcoFolder
 			}
 			Icon(icon, FontSize(16), TextColorVec(CurrentColorScheme.List.Muted))
 			Container(Attrs(Grow(1), Extrinsic, FixHeight(36), Clip, Gap(2)), func() {
@@ -328,15 +328,15 @@ func SelectionStrip(s *Scanner) {
 			if entry != nil {
 				NextAccessValue(entry.Path)
 			}
-			if ButtonExt("Rescan folder", ButtonAttrs{Icon: SymRefresh, Disabled: s.state != Done || s.deleteBusy || entry == nil || !entry.IsDir}, ButtonLook{TextSize: 12, PadScale: 1}) {
+			if ButtonExt("Rescan folder", ButtonAttrs{Icon: IcoRefreshCw, Disabled: s.state != Done || s.deleteBusy || entry == nil || !entry.IsDir}, ButtonLook{TextSize: 12, PadScale: 1}) {
 				rescanDirectory(s, entry)
 			}
 			NextAccessName("browse")
-			if ButtonExt("Browse", ButtonAttrs{Icon: TypFolderOpen, Disabled: entry == nil || !entry.IsDir}, ButtonLook{TextSize: 12, PadScale: 1}) {
+			if ButtonExt("Browse", ButtonAttrs{Icon: IcoFolderOpen, Disabled: entry == nil || !entry.IsDir}, ButtonLook{TextSize: 12, PadScale: 1}) {
 				browser.OpenFile(entry.Path)
 			}
 			NextAccessName("reveal")
-			if ButtonExt("Reveal", ButtonAttrs{Icon: TypEye, Disabled: entry == nil}, ButtonLook{TextSize: 12, PadScale: 1}) {
+			if ButtonExt("Reveal", ButtonAttrs{Icon: IcoEye, Disabled: entry == nil}, ButtonLook{TextSize: 12, PadScale: 1}) {
 				RevealInFileManager(entry.Path)
 			}
 			label, access := "Queue for deletion", "queue_delete"
@@ -348,7 +348,7 @@ func SelectionStrip(s *Scanner) {
 				}
 			}
 			NextAccessName(access)
-			if ButtonExt(label, ButtonAttrs{Icon: TypTrash, Disabled: s.state != Done || s.deleteBusy || entry == nil || entry == s.root}, ButtonLook{TextSize: 12, PadScale: 1}) {
+			if ButtonExt(label, ButtonAttrs{Icon: IcoTrash2, Disabled: s.state != Done || s.deleteBusy || entry == nil || entry == s.root}, ButtonLook{TextSize: 12, PadScale: 1}) {
 				if queued != nil {
 					restoreDeletion(s, queued)
 				} else {
@@ -366,10 +366,10 @@ func ScanStatus(s *Scanner, count int, flat bool) {
 	}
 	Separator()
 	Container(Attrs(Row, CrossMid, Expand, FixHeight(28), Pad2(0, 16), Gap(8), UseSurface(SurfaceCanvas)), func() {
-		state, label, icon := "done", "Scan complete", SymPass
+		state, label, icon := "done", "Scan complete", IcoCircleCheck
 		end := progress.done
 		if s.state == Running {
-			state, label, icon, end = "running", "Scanning…", SymClock, time.Now()
+			state, label, icon, end = "running", "Scanning…", IcoClock, time.Now()
 			if s.rescan != nil {
 				label = "Rescanning " + s.rescan.root.Name + "…"
 			}
@@ -379,13 +379,13 @@ func ScanStatus(s *Scanner, count int, flat bool) {
 			state, label = "stopped", "Scan stopped"
 		}
 		if s.err != nil && s.state != Running {
-			state, label, icon = "error", "Unable to read folder", SymFolder
+			state, label, icon = "error", "Unable to read folder", IcoFolder
 		}
 		if s.deleteNotice != "" {
 			label = s.deleteNotice
 		}
 		if s.deleteBusy {
-			state, label, icon = "deleting", deletionProgress(s), SymClock
+			state, label, icon = "deleting", deletionProgress(s), IcoClock
 			RequestNextFrame()
 		}
 		NextAccessName("scan_status")

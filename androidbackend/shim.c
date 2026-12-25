@@ -59,13 +59,15 @@ static int32_t on_input(struct android_app* app, AInputEvent* ev) {
 	size_t idx = (size_t)((action & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >>
 		AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT);
 
+	double ts = (double)AMotionEvent_getEventTime(ev) * 1e-9;
+
 	switch (masked) {
 	case AMOTION_EVENT_ACTION_DOWN:
 	case AMOTION_EVENT_ACTION_POINTER_DOWN: {
 		// Pointer ids are 0-based; Go treats key 0 as invalid, so offset by 1.
 		uintptr_t key = (uintptr_t)AMotionEvent_getPointerId(ev, idx) + 1;
 		shireiAndroidTouch((double)AMotionEvent_getX(ev, idx),
-			(double)AMotionEvent_getY(ev, idx), SHIREI_TOUCH_BEGIN, key);
+			(double)AMotionEvent_getY(ev, idx), ts, SHIREI_TOUCH_BEGIN, key);
 		return 1;
 	}
 	case AMOTION_EVENT_ACTION_MOVE: {
@@ -73,7 +75,7 @@ static int32_t on_input(struct android_app* app, AInputEvent* ev) {
 		for (size_t i = 0; i < n; i++) {
 			uintptr_t key = (uintptr_t)AMotionEvent_getPointerId(ev, i) + 1;
 			shireiAndroidTouch((double)AMotionEvent_getX(ev, i),
-				(double)AMotionEvent_getY(ev, i), SHIREI_TOUCH_MOVE, key);
+				(double)AMotionEvent_getY(ev, i), ts, SHIREI_TOUCH_MOVE, key);
 		}
 		return 1;
 	}
@@ -81,7 +83,7 @@ static int32_t on_input(struct android_app* app, AInputEvent* ev) {
 	case AMOTION_EVENT_ACTION_POINTER_UP: {
 		uintptr_t key = (uintptr_t)AMotionEvent_getPointerId(ev, idx) + 1;
 		shireiAndroidTouch((double)AMotionEvent_getX(ev, idx),
-			(double)AMotionEvent_getY(ev, idx), SHIREI_TOUCH_END, key);
+			(double)AMotionEvent_getY(ev, idx), ts, SHIREI_TOUCH_END, key);
 		return 1;
 	}
 	case AMOTION_EVENT_ACTION_CANCEL: {
@@ -89,7 +91,7 @@ static int32_t on_input(struct android_app* app, AInputEvent* ev) {
 		for (size_t i = 0; i < n; i++) {
 			uintptr_t key = (uintptr_t)AMotionEvent_getPointerId(ev, i) + 1;
 			shireiAndroidTouch((double)AMotionEvent_getX(ev, i),
-				(double)AMotionEvent_getY(ev, i), SHIREI_TOUCH_CANCEL, key);
+				(double)AMotionEvent_getY(ev, i), ts, SHIREI_TOUCH_CANCEL, key);
 		}
 		return 1;
 	}
@@ -155,6 +157,11 @@ int shirei_android_window_height(void) {
 void *shirei_android_native_window(void) {
 	if (!gApp) return NULL;
 	return gApp->window;
+}
+
+void *shirei_android_configuration(void) {
+	if (!gApp) return NULL;
+	return gApp->config;
 }
 
 void shirei_android_use_cpu_buffers(void) {

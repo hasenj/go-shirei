@@ -46,3 +46,50 @@ func TestGlyphCacheEvictionAcrossUIs(t *testing.T) {
 		t.Fatalf("returning UI: added=%v evicted=%v", added, evicted)
 	}
 }
+
+func TestOffscreenClippedSubtreePrewarmsGlyphCache(t *testing.T) {
+	requireTextShaping(t)
+	prevUI := ui
+	prevMap, prevList, prevBytes := res.glyphMap, res.glyphList, res.glyphBytes
+	prevAdded, prevEvicted := res.glyphsAddedBuf, res.glyphsEvictedBuf
+	res.glyphMap, res.glyphList, res.glyphBytes = make(map[GlyphKey]*list.Element), list.New(), 0
+	defer func() {
+		bindUI(prevUI)
+		res.glyphMap, res.glyphList, res.glyphBytes = prevMap, prevList, prevBytes
+		res.glyphsAddedBuf, res.glyphsEvictedBuf = prevAdded, prevEvicted
+	}()
+
+	u := NewUI()
+	u.Host.WindowSize = Vec2{360, 400}
+	u.Host.WindowScale = 3
+	u.Host.GlyphCacheBudgetBytes = 16 << 20
+	bindUI(u)
+
+	offsetY := float32(0)
+	frame := func() {
+		Container(Attrs(Viewport, FixSize(360, 400)), func() {
+			ContainerWithKey("slot-0", Attrs(Float(0, offsetY), FixSize(360, 400), Clip), func() {
+				Text("Visible Card A", TextStyle(FontSize(22)))
+			})
+			ContainerWithKey("slot-1", Attrs(Float(0, offsetY+400), FixSize(360, 400), Clip), func() {
+				Text("Offscreen Prewarmed XYZQ", TextStyle(FontSize(26)))
+			})
+		})
+	}
+
+	out1 := RunFrameFn(frame)
+	if len(out1.GlyphsAdded) == 0 {
+		t.Fatal("expected initial frame to rasterize visible + off-screen pre-mounted glyphs")
+	}
+
+	// Run 6 idle frames so retention windows pass, then slide slot-1 into view:
+	// zero cold glyph rasterizations must occur on the first visible swipe frame.
+	for range 6 {
+		RunFrameFn(frame)
+	}
+	offsetY = -24
+	outSwipe := RunFrameFn(frame)
+	if len(outSwipe.GlyphsAdded) != 0 {
+		t.Fatalf("expected 0 GlyphsAdded when pre-mounted off-screen slot enters viewport, got %d", len(outSwipe.GlyphsAdded))
+	}
+}

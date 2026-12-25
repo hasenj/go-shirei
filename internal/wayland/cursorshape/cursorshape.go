@@ -18,8 +18,40 @@ import (
 	"go.hasen.dev/shirei/internal/wayland/wl"
 )
 
-// ShapeDefault is wp_cursor_shape_device_v1.shape.default — the arrow.
-const ShapeDefault = 1
+// wp_cursor_shape_device_v1.shape enum values.
+const (
+	ShapeDefault      uint32 = 1
+	ShapeContextMenu  uint32 = 2
+	ShapeHelp         uint32 = 3
+	ShapePointer      uint32 = 4
+	ShapeProgress     uint32 = 5
+	ShapeWait         uint32 = 6
+	ShapeCell         uint32 = 7
+	ShapeCrosshair    uint32 = 8
+	ShapeText         uint32 = 9
+	ShapeVerticalText uint32 = 10
+	ShapeAlias        uint32 = 11
+	ShapeCopy         uint32 = 12
+	ShapeMove         uint32 = 13
+	ShapeNoDrop       uint32 = 14
+	ShapeNotAllowed   uint32 = 15
+	ShapeGrab         uint32 = 16
+	ShapeGrabbing     uint32 = 17
+	ShapeEResize      uint32 = 18
+	ShapeNResize      uint32 = 19
+	ShapeNEResize     uint32 = 20
+	ShapeNWResize     uint32 = 21
+	ShapeSResize      uint32 = 22
+	ShapeSEResize     uint32 = 23
+	ShapeSWResize     uint32 = 24
+	ShapeWResize      uint32 = 25
+	ShapeEWResize     uint32 = 26
+	ShapeNSResize     uint32 = 27
+	ShapeNESWResize   uint32 = 28
+	ShapeNWSEResize   uint32 = 29
+	ShapeColResize    uint32 = 30
+	ShapeRowResize    uint32 = 31
+)
 
 // Interface is the global's advertised interface name in the registry.
 const Interface = "wp_cursor_shape_manager_v1"

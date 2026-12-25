@@ -71,6 +71,7 @@ type windowState struct {
 	gpuModifiers                                 []uint64
 	csdEnabled, undecorated                      bool
 	pendingDecorationMode                        uint32
+	frameCursor                                  shirei.CursorShape
 
 	textInputOnSurface, textInputEnabled               bool
 	pendingText                                        string
@@ -80,8 +81,9 @@ type windowState struct {
 	gotPreedit, gotCommit                              bool
 	lastCursorX, lastCursorY, lastCursorW, lastCursorH int32
 	haveLastCursor                                     bool
-	pendingPaste                                       string
-	hasPendingPaste                                    bool
+	pendingPaste        string
+	hasPendingPaste     bool
+	pendingDroppedFiles []string
 }
 
 var mainWindow = newWindowState(shirei.ActiveUI())

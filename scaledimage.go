@@ -54,12 +54,19 @@ var (
 
 // scaledKey distinguishes cache entries. ResampleFilter itself is not comparable
 // (holds a func), so we key on Support + whether Fn is nil (NearestNeighbor).
+// srcRect distinguishes 9-slice / UV-cropped sub-images sharing one ImageId.
 type scaledKey struct {
 	id      ImageId
+	srcRect image.Rectangle
 	dw, dh  int
 	order   [4]uint8
 	support float64
 	fnNil   bool
+}
+
+type imageOpacityKey struct {
+	id   ImageId
+	rect image.Rectangle
 }
 
 type scaledEntry struct {
@@ -104,7 +111,11 @@ func dropScaledForImage(id ImageId) {
 		}
 	}
 	delete(res.scaleMotionById, id)
-	delete(res.imageOpacityById, id)
+	for k := range res.imageOpacityById {
+		if k.id == id {
+			delete(res.imageOpacityById, k)
+		}
+	}
 }
 
 func quantizeDim(v, step int) int {
@@ -153,13 +164,14 @@ func absInt(v int) int {
 }
 
 func sourceImageOpaque(id ImageId, src *image.RGBA, base uintptr) bool {
-	if op, ok := res.imageOpacityById[id]; ok &&
+	okey := imageOpacityKey{id: id, rect: src.Rect}
+	if op, ok := res.imageOpacityById[okey]; ok &&
 		op.srcBase == base && op.srcLen == len(src.Pix) &&
 		op.rect == src.Rect && op.stride == src.Stride {
 		return op.opaque
 	}
 	opaque := rgbaOpaque(src)
-	res.imageOpacityById[id] = imageOpacity{
+	res.imageOpacityById[okey] = imageOpacity{
 		srcBase: base,
 		srcLen:  len(src.Pix),
 		rect:    src.Rect,
@@ -224,7 +236,8 @@ func scaledImage(id ImageId, src *image.RGBA, dw, dh int) scaledResult {
 
 	// This dest size already has an idle-quality entry. Painting the same
 	// image at another stable size must not look like a live resize.
-	idleKey := scaledKey{id, dw, dh, order, ScaleIdleFilter.Support, ScaleIdleFilter.Fn == nil}
+	srcRect := src.Bounds()
+	idleKey := scaledKey{id, srcRect, dw, dh, order, ScaleIdleFilter.Support, ScaleIdleFilter.Fn == nil}
 	if e, ok := res.scaledImageCache[idleKey]; ok && e.srcBase == base && e.srcLen == len(src.Pix) {
 		return scaledResult{img: e.img, opaque: e.opaque}
 	}
@@ -240,7 +253,7 @@ func scaledImage(id ImageId, src *image.RGBA, dw, dh int) scaledResult {
 	if moving {
 		filter = ScaleMotionFilter
 	}
-	key := scaledKey{id, scaleDw, scaleDh, order, filter.Support, filter.Fn == nil}
+	key := scaledKey{id, srcRect, scaleDw, scaleDh, order, filter.Support, filter.Fn == nil}
 	if e, ok := res.scaledImageCache[key]; ok && e.srcBase == base && e.srcLen == len(src.Pix) {
 		if phase == scaleWaiting {
 			// Size is locked; tick until the idle-quality upgrade.
@@ -256,10 +269,14 @@ func scaledImage(id ImageId, src *image.RGBA, dw, dh int) scaledResult {
 	}
 
 	var rgba *image.RGBA
-	if scaleDw == src.Bounds().Dx() && scaleDh == src.Bounds().Dy() {
+	if scaleDw == sw && scaleDh == sh {
 		rgba = src
 	} else {
-		rgba = transform.Resize(src, scaleDw, scaleDh, filter)
+		resizeSrc := src
+		if srcRect.Min != (image.Point{}) || src.Stride != sw*4 {
+			resizeSrc = applyPixelOrderRGBAInto(src, PixelOrderRGBA, nil)
+		}
+		rgba = transform.Resize(resizeSrc, scaleDw, scaleDh, filter)
 	}
 
 	var reuse *image.RGBA
@@ -292,7 +309,7 @@ func scaledImage(id ImageId, src *image.RGBA, dw, dh int) scaledResult {
 
 // orderedImage is the 1:1 path: source pixels copied into Host.PixelOrder.
 func orderedImage(id ImageId, src *image.RGBA, dw, dh int, base uintptr, order [4]uint8, opaque bool) scaledResult {
-	key := scaledKey{id, dw, dh, order, 0, true}
+	key := scaledKey{id, src.Bounds(), dw, dh, order, 0, true}
 	prev, ok := res.scaledImageCache[key]
 	if ok && prev.srcBase == base && prev.srcLen == len(src.Pix) {
 		return scaledResult{img: prev.img, opaque: prev.opaque}
@@ -336,33 +353,67 @@ func applyPixelOrderRGBA(src *image.RGBA, order [4]uint8) *image.RGBA {
 }
 
 // applyPixelOrderRGBAInto rewrites src so dest slot k holds source channel
-// order[k] of (R,G,B,A), reusing dst when its bounds match src.
+// order[k] of (R,G,B,A), reusing dst when its compact (0,0)-(w,h) bounds match.
 func applyPixelOrderRGBAInto(src *image.RGBA, order [4]uint8, dst *image.RGBA) *image.RGBA {
 	b := src.Bounds()
-	if dst == nil || dst.Rect != b {
-		dst = image.NewRGBA(b)
+	w, h := b.Dx(), b.Dy()
+	want := image.Rect(0, 0, w, h)
+	if dst == nil || dst.Rect != want {
+		dst = image.NewRGBA(want)
 	}
-	if order == PixelOrderRGBA {
-		copy(dst.Pix, src.Pix)
+	if w <= 0 || h <= 0 {
 		return dst
 	}
-	sp, dp := src.Pix, dst.Pix
-	n := len(sp)
-	if order == PixelOrderBGRA {
-		for i := 0; i < n; i += 4 {
-			dp[i+0] = sp[i+2]
-			dp[i+1] = sp[i+1]
-			dp[i+2] = sp[i+0]
-			dp[i+3] = sp[i+3]
+	rowBytes := w * 4
+	base := src.PixOffset(b.Min.X, b.Min.Y)
+	contiguous := base == 0 && src.Stride == rowBytes && len(src.Pix) >= h*rowBytes
+	if order == PixelOrderRGBA {
+		if contiguous {
+			copy(dst.Pix, src.Pix[:h*rowBytes])
+			return dst
+		}
+		for y := 0; y < h; y++ {
+			si := base + y*src.Stride
+			di := y * dst.Stride
+			copy(dst.Pix[di:di+rowBytes], src.Pix[si:si+rowBytes])
 		}
 		return dst
 	}
-	for i := 0; i < n; i += 4 {
-		ch := [4]byte{sp[i], sp[i+1], sp[i+2], sp[i+3]}
-		dp[i+0] = ch[order[0]&3]
-		dp[i+1] = ch[order[1]&3]
-		dp[i+2] = ch[order[2]&3]
-		dp[i+3] = ch[order[3]&3]
+	if order == PixelOrderBGRA {
+		if contiguous {
+			sp, dp := src.Pix, dst.Pix
+			n := h * rowBytes
+			for i := 0; i < n; i += 4 {
+				dp[i+0] = sp[i+2]
+				dp[i+1] = sp[i+1]
+				dp[i+2] = sp[i+0]
+				dp[i+3] = sp[i+3]
+			}
+			return dst
+		}
+		for y := 0; y < h; y++ {
+			sp := src.Pix[base+y*src.Stride : base+y*src.Stride+rowBytes]
+			dp := dst.Pix[y*dst.Stride : y*dst.Stride+rowBytes]
+			for i := 0; i < rowBytes; i += 4 {
+				dp[i+0] = sp[i+2]
+				dp[i+1] = sp[i+1]
+				dp[i+2] = sp[i+0]
+				dp[i+3] = sp[i+3]
+			}
+		}
+		return dst
+	}
+	o0, o1, o2, o3 := order[0]&3, order[1]&3, order[2]&3, order[3]&3
+	for y := 0; y < h; y++ {
+		sp := src.Pix[base+y*src.Stride : base+y*src.Stride+rowBytes]
+		dp := dst.Pix[y*dst.Stride : y*dst.Stride+rowBytes]
+		for i := 0; i < rowBytes; i += 4 {
+			ch := [4]byte{sp[i], sp[i+1], sp[i+2], sp[i+3]}
+			dp[i+0] = ch[o0]
+			dp[i+1] = ch[o1]
+			dp[i+2] = ch[o2]
+			dp[i+3] = ch[o3]
+		}
 	}
 	return dst
 }

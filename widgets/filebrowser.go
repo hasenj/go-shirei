@@ -357,13 +357,24 @@ func fileBrowserPanel(cwd *string, filter *string, selected *int, selection *str
 			for i, cr := range crumbs {
 				isLast := i == len(crumbs)-1
 				if i > 0 {
-					Icon(SymRight, FontSize(10), TextColorVec(scheme.List.Muted))
+					Icon(IcoChevronRight, FontSize(10), TextColorVec(scheme.List.Muted))
 				}
-				Container(Attrs(Pad2(2, 5), Corners(4), NoAnimate), func() {
-					if IsHovered() {
-						ModAttrs(BackgroundVec(scheme.List.Hovered.Background))
+				Container(Attrs(Pad2(2, 5), Corners(4), NoAnimate, Cursor(CursorPointer)), func() {
+					clicked := PressAction()
+					hoverBg := scheme.Buttons.Ghost.Hovered.Background
+					if hoverBg[3] <= 0 {
+						hoverBg = scheme.List.Hovered.Background
 					}
-					if IsClicked() {
+					pressBg := scheme.Buttons.Ghost.Pressed.Background
+					if pressBg[3] <= 0 {
+						pressBg = pressedFillFromHover(scheme.List.Surface.Background, hoverBg, scheme.List.Surface.Text)
+					}
+					if IsActive() {
+						ModAttrs(BackgroundVec(pressBg))
+					} else if IsHovered() {
+						ModAttrs(BackgroundVec(hoverBg))
+					}
+					if clicked {
 						if isLast {
 							refresh()
 						} else {
@@ -375,14 +386,14 @@ func fileBrowserPanel(cwd *string, filter *string, selected *int, selection *str
 					if isLast {
 						weight = WeightBold
 						clr = scheme.List.Surface.Text
-					} else if IsHovered() {
+					} else if IsActive() || IsHovered() {
 						clr = scheme.List.Hovered.Text
 					}
 					Label(cr.label, FontSize(12), FontWeight(weight), TextColorVec(clr))
 				})
 			}
 		})
-		if browserMiniPill(SymRefresh, "Refresh", false, scheme) {
+		if browserMiniPill(IcoRefreshCw, "Refresh", false, scheme) {
 			refresh()
 		}
 		if attrs.Dirs {
@@ -560,9 +571,9 @@ func fileBrowserPanel(cwd *string, filter *string, selected *int, selection *str
 		escHint = " "
 	}
 	Container(Attrs(Row, Wrap, Expand, CrossMid, Gap(6)), func() {
-		sortIcon := SymSortAsc
+		sortIcon := IcoArrowUpNarrowWide
 		if st.sortDesc {
-			sortIcon = SymSortDesc
+			sortIcon = IcoArrowDownWideNarrow
 		}
 		for _, opt := range []struct {
 			mode        FileBrowserSort
@@ -588,9 +599,9 @@ func fileBrowserPanel(cwd *string, filter *string, selected *int, selection *str
 			}
 		}
 
-		hidIcon := SymHide
+		hidIcon := IcoEyeOff
 		if st.showHidden {
-			hidIcon = SymShow
+			hidIcon = IcoEye
 		}
 		if browserMiniPill(hidIcon, "Hidden", st.showHidden, scheme) {
 			st.showHidden = !st.showHidden
@@ -642,17 +653,25 @@ func fileBrowserPanel(cwd *string, filter *string, selected *int, selection *str
 					},
 					ItemView: func(i int, _ f32) {
 						e := entries[i]
-						Container(Attrs(Row, Expand, CrossMid, Gap(8), Pad2(5, 10), FixHeight(rowH), NoAnimate), func() {
-							if *selected >= 0 && i == *selected {
+						Container(Attrs(Row, Expand, CrossMid, Gap(8), Pad2(5, 10), FixHeight(rowH), NoAnimate, Cursor(CursorPointer)), func() {
+							clicked := PressAction()
+							isSel := *selected >= 0 && i == *selected
+							if IsActive() {
+								if isSel {
+									ModAttrs(BackgroundVec(pressedFillFromHover(scheme.List.Selected.Background, scheme.List.Selected.Background, scheme.List.Selected.Text)))
+								} else {
+									ModAttrs(BackgroundVec(pressedFillFromHover(scheme.List.Surface.Background, scheme.List.Hovered.Background, scheme.List.Surface.Text)))
+								}
+							} else if isSel {
 								ModAttrs(BackgroundVec(scheme.List.Selected.Background))
 							} else if IsHovered() {
 								ModAttrs(BackgroundVec(scheme.List.Hovered.Background))
 							}
-							if IsClicked() {
+							if clicked {
 								activate(e)
 							}
 							icon, iconClr := browserEntryIcon(e, scheme)
-							if i == *selected {
+							if isSel {
 								iconClr = scheme.List.Selected.Text
 							}
 							Icon(icon, FontSize(14), TextColorVec(iconClr))
@@ -665,9 +684,9 @@ func fileBrowserPanel(cwd *string, filter *string, selected *int, selection *str
 							if e.up {
 								clr = scheme.List.Muted
 							}
-							if i == *selected {
+							if isSel {
 								clr = scheme.List.Selected.Text
-							} else if IsHovered() {
+							} else if IsActive() || IsHovered() {
 								clr = scheme.List.Hovered.Text
 							}
 							Container(Attrs(Row, CrossMid, Grow(1), Expand, Clip, Extrinsic), func() {
@@ -676,7 +695,7 @@ func fileBrowserPanel(cwd *string, filter *string, selected *int, selection *str
 
 							if showMeta && !e.up {
 								metaClr := scheme.List.Muted
-								if i == *selected {
+								if isSel {
 									metaClr = scheme.List.Selected.Text
 								}
 								if !e.dir && e.hasInfo {
@@ -762,21 +781,35 @@ func browserListHeight(rowH f32) f32 {
 
 func browserMiniPill(icon IconGlyph, label string, active bool, scheme ColorScheme) bool {
 	clicked := false
-	Container(Attrs(Row, CrossMid, Gap(4), Pad2(3, 7), Corners(5), NoAnimate), func() {
+	Container(Attrs(Row, CrossMid, Gap(4), Pad2(3, 7), Corners(5), NoAnimate, Cursor(CursorPointer)), func() {
+		clicked = PressAction()
+		hoverBg := scheme.Buttons.Subtle.Hovered.Background
+		if hoverBg[3] <= 0 {
+			hoverBg = scheme.List.Hovered.Background
+		}
+		pressBg := scheme.Buttons.Subtle.Pressed.Background
+		if pressBg[3] <= 0 {
+			pressBg = pressedFillFromHover(scheme.List.Surface.Background, hoverBg, scheme.List.Surface.Text)
+		}
 		if active {
-			ModAttrs(BackgroundVec(scheme.List.Selected.Background))
+			bg := scheme.List.Selected.Background
+			if IsActive() {
+				bg = compositeStateOverlay(bg, pressBg, 1.0)
+			} else if IsHovered() {
+				bg = compositeStateOverlay(bg, hoverBg, 0.75)
+			}
+			ModAttrs(BackgroundVec(bg))
+		} else if IsActive() {
+			ModAttrs(BackgroundVec(pressBg))
 		} else if IsHovered() {
-			ModAttrs(BackgroundVec(scheme.List.Hovered.Background))
+			ModAttrs(BackgroundVec(hoverBg))
 		} else {
 			ModAttrs(BackgroundVec(scheme.List.Surface.Background))
-		}
-		if IsClicked() {
-			clicked = true
 		}
 		clr := scheme.List.Muted
 		if active {
 			clr = scheme.List.Selected.Text
-		} else if IsHovered() {
+		} else if IsActive() || IsHovered() {
 			clr = scheme.List.Hovered.Text
 		}
 		if icon != (IconGlyph{}) {
@@ -790,17 +823,17 @@ func browserMiniPill(icon IconGlyph, label string, active bool, scheme ColorSche
 func browserEntryIcon(e browserEntry, scheme ColorScheme) (IconGlyph, Vec4) {
 	switch {
 	case e.up:
-		return SymArrowUp, scheme.List.Muted
+		return IcoArrowUp, scheme.List.Muted
 	case e.dir:
-		return SymFolder, scheme.List.Folder
+		return IcoFolder, scheme.List.Folder
 	case fileMatchesExts(e.name, []string{".mp4", ".webm", ".mkv", ".mov", ".m4v", ".avi", ".ts", ".flv", ".ogv"}):
-		return SymVideo, scheme.List.File
+		return IcoFilm, scheme.List.File
 	case fileMatchesExts(e.name, []string{".mp3", ".wav", ".flac", ".ogg", ".opus", ".m4a", ".aac"}):
-		return SymAudio, scheme.List.File
+		return IcoMusic, scheme.List.File
 	case fileMatchesExts(e.name, []string{".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".ico"}):
-		return SymImage, scheme.List.File
+		return IcoImage, scheme.List.File
 	default:
-		return SymFile, scheme.List.Muted
+		return IcoFile, scheme.List.Muted
 	}
 }
 
@@ -905,14 +938,14 @@ func discoverBrowserPlaces() []browserPlace {
 	}
 
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		addIfDir("Home", home, SymHome)
-		addIfDir("Desktop", filepath.Join(home, "Desktop"), SymFolder)
-		addIfDir("Downloads", filepath.Join(home, "Downloads"), SymDownload)
-		addIfDir("Documents", filepath.Join(home, "Documents"), SymFolder)
+		addIfDir("Home", home, IcoHouse)
+		addIfDir("Desktop", filepath.Join(home, "Desktop"), IcoMonitor)
+		addIfDir("Downloads", filepath.Join(home, "Downloads"), IcoDownload)
+		addIfDir("Documents", filepath.Join(home, "Documents"), IcoFolder)
 		if runtime.GOOS == "darwin" {
-			addIfDir("Movies", filepath.Join(home, "Movies"), SymVideo)
+			addIfDir("Movies", filepath.Join(home, "Movies"), IcoFilm)
 		} else {
-			addIfDir("Videos", filepath.Join(home, "Videos"), SymVideo)
+			addIfDir("Videos", filepath.Join(home, "Videos"), IcoFilm)
 		}
 	}
 
@@ -920,13 +953,13 @@ func discoverBrowserPlaces() []browserPlace {
 		for drv := byte('A'); drv <= 'Z'; drv++ {
 			root := fmt.Sprintf("%c:\\", drv)
 			if st, err := os.Stat(root); err == nil && st.IsDir() {
-				addIfDir(fmt.Sprintf("%c:", drv), root, SymFolder)
+				addIfDir(fmt.Sprintf("%c:", drv), root, IcoHardDrive)
 			}
 		}
 	} else if runtime.GOOS == "android" {
-		addIfDir("Movies", "/sdcard/Movies", SymVideo)
-		addIfDir("DCIM", "/sdcard/DCIM", SymFolder)
-		addIfDir("Download", "/sdcard/Download", SymDownload)
+		addIfDir("Movies", "/sdcard/Movies", IcoFilm)
+		addIfDir("DCIM", "/sdcard/DCIM", IcoFolder)
+		addIfDir("Download", "/sdcard/Download", IcoDownload)
 	} else if runtime.GOOS == "darwin" {
 		if ents, err := os.ReadDir("/Volumes"); err == nil {
 			for _, e := range ents {
@@ -937,7 +970,7 @@ func discoverBrowserPlaces() []browserPlace {
 				if target, err := os.Readlink(full); err == nil && target == "/" {
 					continue
 				}
-				addIfDir(e.Name(), full, SymFolder)
+				addIfDir(e.Name(), full, IcoHardDrive)
 			}
 		}
 	}

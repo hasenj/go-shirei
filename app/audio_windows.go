@@ -56,6 +56,7 @@ const (
 	waveFormatIEEEFloat = 3
 	callbackEvent       = 0x00050000
 	whdrDone            = 0x00000001
+	mmsyserrNoDriver    = 6 // MMSYSERR_NODRIVER: no audio output endpoint present
 
 	waveChunkFrames = 512 // ~11.6ms at 44.1kHz
 	waveNumBufs     = 4
@@ -146,6 +147,9 @@ func waveOpen() error {
 		uintptr(unsafe.Pointer(&format)), event, 0, callbackEvent)
 	if rc != 0 {
 		syscall.CloseHandle(syscall.Handle(event))
+		if rc == mmsyserrNoDriver {
+			return fmt.Errorf("%w: waveOutOpen: MMSYSERR %d", errAudioUnavailable, rc)
+		}
 		return fmt.Errorf("waveOutOpen: MMSYSERR %d", rc)
 	}
 

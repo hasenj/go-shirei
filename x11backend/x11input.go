@@ -5,6 +5,7 @@ package x11backend
 import (
 	"fmt"
 	"os"
+	"unicode"
 
 	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/xproto"
@@ -21,9 +22,11 @@ var x11Debug = os.Getenv("SHIREI_X11_DEBUG") != ""
 // X11 modifier bits (event State field).
 const (
 	x11Shift = 1 << 0
+	x11Caps  = 1 << 1 // LockMask
 	x11Ctrl  = 1 << 2
 	x11Alt   = 1 << 3 // Mod1
 	x11Super = 1 << 6 // Mod4
+	x11AltGr = 1 << 7 // Mod5Mask
 )
 
 const wheelNotchPts = 30 // points per wheel detent; matches the other backends
@@ -83,8 +86,28 @@ func handleEvent(ev xgb.Event) bool {
 			} else {
 				ClosePopupWindow(currentWindow.popupID)
 			}
+			return false
 		}
-		return false
+		return handleXdndClientMessage(e)
+
+	case xproto.EnterNotifyEvent:
+		if e.Mode == xproto.NotifyModeGrab {
+			return false
+		}
+		scale := shirei.GetHost().WindowScale
+		if scale <= 0 {
+			scale = 1
+		}
+		shirei.GetInputState().MousePoint = shirei.Vec2{float32(e.EventX) / scale, float32(e.EventY) / scale}
+		updateModifiers(e.State)
+		return true
+
+	case xproto.LeaveNotifyEvent:
+		if !shouldClearHoverOnLeave(e, currentWindow.curW, currentWindow.curH) {
+			return false
+		}
+		shirei.GetInputState().MousePoint = shirei.Vec2{-1, -1}
+		return true
 
 	case xproto.MotionNotifyEvent:
 		lastEventTime = e.Time
@@ -153,6 +176,7 @@ func handleEvent(ev xgb.Event) bool {
 
 	case xproto.FocusOutEvent:
 		shirei.GetHost().WindowFocused = false
+		currentWindow.deadComposer.Reset()
 		imeFocusOut()
 		if focusedWindow == currentWindow {
 			focusedWindow = nil
@@ -179,6 +203,24 @@ func handleEvent(ev xgb.Event) bool {
 	return false
 }
 
+func shouldClearHoverOnLeave(e xproto.LeaveNotifyEvent, curW, curH int) bool {
+	if e.Mode == xproto.NotifyModeGrab {
+		return false
+	}
+	if e.Detail == xproto.NotifyDetailInferior {
+		return false
+	}
+	if e.State&(xproto.ButtonMask1|xproto.ButtonMask2|xproto.ButtonMask3) != 0 {
+		return false
+	}
+	if e.Mode == xproto.NotifyModeUngrab {
+		if int(e.EventX) >= 0 && int(e.EventY) >= 0 && int(e.EventX) < curW && int(e.EventY) < curH {
+			return false
+		}
+	}
+	return true
+}
+
 func setMouse(x, y float32) {
 	scale := shirei.GetHost().WindowScale
 	if scale <= 0 {
@@ -186,7 +228,9 @@ func setMouse(x, y float32) {
 	}
 	np := shirei.Vec2{x / scale, y / scale}
 	prev := shirei.GetInputState().MousePoint
-	shirei.GetFrameInput().Motion = shirei.Vec2Add(shirei.GetFrameInput().Motion, shirei.Vec2Sub(np, prev))
+	if prev != (shirei.Vec2{-1, -1}) {
+		shirei.GetFrameInput().Motion = shirei.Vec2Add(shirei.GetFrameInput().Motion, shirei.Vec2Sub(np, prev))
+	}
 	shirei.GetInputState().MousePoint = np
 }
 
@@ -264,21 +308,69 @@ func onKey(kc xproto.Keycode, state uint16, down bool) {
 		}
 	}
 	if !down || handled || imeComposing() {
+		if down && (handled || imeComposing()) {
+			currentWindow.deadComposer.Reset()
+		}
 		return
 	}
-	// Typed text: pick the shifted level when Shift is held, suppress control/cmd
-	// combos and control characters (those arrive as Key). Accumulate so multi-
-	// key frames keep every character (assign would drop earlier ones).
+	// Typed text: resolve shifted/CapsLock/AltGr level, suppress shortcut combos
+	// and control characters (those arrive as Key). Accumulate so multi-key frames
+	// keep every character (assign would drop earlier ones).
 	if shirei.GetInputState().Modifiers&(shirei.ModCtrl|shirei.ModCmd|shirei.ModAlt) != 0 {
+		currentWindow.deadComposer.Reset()
 		return
 	}
-	level := 0
-	if state&x11Shift != 0 {
-		level = 1
+	ks := resolveKeysym(kc, state)
+	baseRune := keysymRune(ks)
+	if baseRune < 0x20 || baseRune == 0x7f {
+		baseRune = 0
 	}
-	if r := keysymRune(keysymAt(kc, level)); r >= 0x20 && r != 0x7f {
-		appendPendingText(string(r))
+	if out, consumed := currentWindow.deadComposer.Feed(uint32(ks), baseRune); consumed {
+		if out != "" {
+			appendPendingText(out)
+		}
+		return
 	}
+	if baseRune != 0 {
+		appendPendingText(string(baseRune))
+	}
+}
+
+func resolveKeysym(kc xproto.Keycode, state uint16) xproto.Keysym {
+	shift := state&x11Shift != 0
+	caps := state&x11Caps != 0
+	altGr := state&x11AltGr != 0
+
+	base := 0
+	if altGr && perKeycode >= 4 && keysymAt(kc, 2) != 0 {
+		base = 2
+	}
+	lo := keysymAt(kc, base)
+	hi := keysymAt(kc, base+1)
+	if hi == 0 {
+		if r := keysymRune(lo); r != 0 && unicode.IsLower(r) {
+			if up := unicode.ToUpper(r); up <= 0xff {
+				hi = xproto.Keysym(up)
+			} else {
+				hi = xproto.Keysym(0x01000000 | up)
+			}
+		} else {
+			hi = lo
+		}
+	}
+	wantUpper := shift
+	if caps && isAlphabeticKeysym(lo) {
+		wantUpper = shift != caps
+	}
+	if wantUpper {
+		return hi
+	}
+	return lo
+}
+
+func isAlphabeticKeysym(ks xproto.Keysym) bool {
+	r := keysymRune(ks)
+	return r != 0 && unicode.IsLetter(r)
 }
 
 // X11 keysym constants (only the ones mapped).

@@ -1,47 +1,48 @@
-package widgets
+// Package typicons provides the supplemental Typicons icon font and Typ* IconGlyph constants.
+// Importing this package registers the bundled font automatically.
+//
+// Acknowledgement:
+// Typicons icon font is designed by Stephen Hutchings
+// Distributed under the terms of SIL Open Font License (OFL) version 1.1
+package typicons
 
 import (
 	_ "embed"
 	"log"
 	"sync"
 
-	. "go.hasen.dev/shirei"
+	"go.hasen.dev/shirei"
+	"go.hasen.dev/shirei/widgets"
 )
-
-// Acknowledgement:
-// Typicons icon font is designed by Stephen Hutchings
-// Distributed under the terms of SIL Open Font License (OFL) version 1.1
 
 //go:embed typicons.ttf
 var typiconsBytes []byte
 
 var typiconsOnce sync.Once
 
-// UseTypiconsFont registers the bundled Typicons icon font. It runs
-// automatically when this package is imported — windowed and headless
-// renders alike — so apps never need to call it; it stays exported for
-// older code and repeated calls are no-ops.
+// UseTypiconsFont registers the bundled Typicons icon font. It runs automatically
+// when this package is imported; repeated calls are no-ops.
 func UseTypiconsFont() {
 	typiconsOnce.Do(func() {
-		if err := UseFontBytes(typiconsBytes); err != nil {
+		if err := shirei.UseFontBytes(typiconsBytes); err != nil {
 			log.Println(err)
 		}
+		widgets.RegisterIconFontScale("Typicons", 1.25)
 	})
 }
 
 func init() { UseTypiconsFont() }
 
-// Typicon renders a Typicons IconGlyph (same as Icon; kept for call sites
-// that name the font explicitly). Prefer Icon for new code.
-func Typicon(g IconGlyph, fns ...TextStyleFn) {
-	Icon(g, fns...)
+// Typicon renders a Typicons IconGlyph using widgets.Icon.
+func Typicon(g widgets.IconGlyph, fns ...shirei.TextStyleFn) {
+	widgets.Icon(g, fns...)
 }
 
-func typicon(r rune) IconGlyph {
-	return IconGlyph{Font: "Typicons", Rune: r}
+func typicon(r rune) widgets.IconGlyph {
+	return widgets.IconGlyph{Font: "Typicons", Rune: r}
 }
 
-// The Typ* values below are Typicons glyphs as IconGlyph (font + codepoint).
+// The Typ* values below are Typicons glyphs as widgets.IconGlyph (font + codepoint).
 // Pass any of them to Icon, Button, MenuItem, etc.
 
 var TypAdjustBrightness = typicon(57344)

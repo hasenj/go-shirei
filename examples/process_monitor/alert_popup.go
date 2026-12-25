@@ -181,7 +181,7 @@ func cpuAlertView() {
 				NextAccessRole("button")
 				AssignAccess()
 				st := ProcessButtonEvents(false)
-				Icon(TypWarning, FontSize(14), TextColorVec(metricColor(38)))
+				Icon(IcoTriangleAlert, FontSize(14), TextColorVec(metricColor(38)))
 				Label("High CPU usage", FontSize(12), FontWeight(WeightSemibold))
 				Filler(1)
 				Label(fmt.Sprintf("%d", len(rows)), FontSize(9), TextColorVec(CurrentColorScheme.List.Muted))

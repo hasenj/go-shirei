@@ -214,7 +214,7 @@ func TabBar() {
 
 			// Open directory browser.
 			NextAccessName("files_browser")
-			if CtrlButton(SymFolder, "Open…", true) {
+			if CtrlButton(IcoFolder, "Open…", true) {
 				openNewRepoBrowser("")
 			}
 
@@ -358,11 +358,11 @@ func RepoTabChrome(t *RepoTab) (closeClicked bool) {
 func ToolBar(t *RepoTab) {
 	Container(Attrs(Row, CrossMid, Expand, Gap(10), FixHeight(36), Pad2(0, 12),
 		UseSurface(SurfaceCanvas), Clip), func() {
-		Icon(SymFolder, FontSize(13), TextColorVec(CurrentColorScheme.List.Muted))
+		Icon(IcoFolder, FontSize(13), TextColorVec(CurrentColorScheme.List.Muted))
 		Container(Attrs(Grow(1), Expand, Extrinsic, Clip, MainAlign(AlignMiddle)), func() {
 			Label(t.path, FontSize(11), TextColorVec(CurrentColorScheme.List.Muted))
 		})
-		if CtrlButton(SymRefresh, "Refresh", !t.listLoading) {
+		if CtrlButton(IcoRefreshCw, "Refresh", !t.listLoading) {
 			go refreshHistory(t, true)
 		}
 	})
@@ -688,7 +688,7 @@ func HistoryListHeader(t *RepoTab) {
 		// Detection must run *inside* the menu builder: MenuButton queues its
 		// body via Popup, so it runs after this function returns. Comparing
 		// before/after MenuButtonExt always saw no change and never saved.
-		CtrlMenuButton(SymOptsV, "", func() {
+		CtrlMenuButton(IcoEllipsisVertical, "", func() {
 			// Menu shell only pads vertically (Pad2(6,0)); wrap content so the
 			// panel has even inset around the title and checkboxes.
 			Container(Attrs(Pad2(5, 10), Gap(10), MinWidth(148)), func() {
@@ -749,7 +749,7 @@ func historyRow(t *RepoTab, i int, width f32) {
 		switch e.Kind {
 		case KindWorkingTree, KindStaging:
 			Container(Attrs(Row, CrossMid, Expand, Grow(1), Gap(8)), func() {
-				Icon(SymFile, FontSize(12), TextColorVec(muteColor))
+				Icon(IcoFile, FontSize(12), TextColorVec(muteColor))
 				historyText(e.SidebarLabel(), q,
 					FontSize(12), FontWeight(WeightSemibold), TextColorVec(textColor))
 			})
@@ -869,15 +869,15 @@ func DiffToolbar(t *RepoTab) {
 		}
 		navReady := ready && diffFileNav.listKey == [2]any{t, t.docID}
 		NextAccessName("previous_file")
-		if CtrlButton(SymArrowUp, "Previous file", navReady && diffFileNav.prevEnabled) {
+		if CtrlButton(IcoArrowUp, "Previous file", navReady && diffFileNav.prevEnabled) {
 			jumpDiffPrevFile()
 		}
 		NextAccessName("next_file")
-		if CtrlButton(SymArrowDown, "Next file", navReady && diffFileNav.nextEnabled) {
+		if CtrlButton(IcoArrowDown, "Next file", navReady && diffFileNav.nextEnabled) {
 			jumpDiffNextFile()
 		}
 		NextAccessName("find_diff")
-		if CtrlButton(SymSearch, "Find", ready) {
+		if CtrlButton(IcoSearch, "Find", ready) {
 			t.diffFindOpen, t.diffFindFocusReq = true, true
 			t.histFindFocusReq = false
 			RequestNextFrame()
@@ -887,7 +887,7 @@ func DiffToolbar(t *RepoTab) {
 
 // DiffFindBar occupies the file toolbar while searching. Closing preserves the query.
 func DiffFindBar(t *RepoTab) {
-	Icon(SymSearch, FontSize(12), TextColorVec(CurrentColorScheme.List.Muted))
+	Icon(IcoSearch, FontSize(12), TextColorVec(CurrentColorScheme.List.Muted))
 	Container(Attrs(Grow(1), Expand, Extrinsic, Clip, MainAlign(AlignMiddle)), func() {
 		sz := GetAvailableSize()
 		if sz[0] < 1 || sz[1] < 1 {
@@ -920,17 +920,17 @@ func DiffFindBar(t *RepoTab) {
 	Container(Attrs(MinWidth(64), Center), func() { AssignAccess(); Label(note, FontSize(11), TextColorVec(CurrentColorScheme.List.Muted)) })
 	NextAccessName("previous_match")
 	NextAccessLabel("Previous match")
-	if CtrlButton(SymArrowUp, "", n > 0) {
+	if CtrlButton(IcoArrowUp, "", n > 0) {
 		diffFindStep(t, -1)
 	}
 	NextAccessName("next_match")
 	NextAccessLabel("Next match")
-	if CtrlButton(SymArrowDown, "", n > 0) {
+	if CtrlButton(IcoArrowDown, "", n > 0) {
 		diffFindStep(t, 1)
 	}
 	NextAccessName("close_find")
 	NextAccessLabel("Close find")
-	close := CtrlButton(SymICross, "", true)
+	close := CtrlButton(IcoX, "", true)
 	if diffFindFocused && GetFrameInput().Key == KeyEnter {
 		if GetInputState().Modifiers&ModShift != 0 {
 			diffFindStep(t, -1)
@@ -950,7 +950,7 @@ func HistoryFindBar(t *RepoTab) {
 	Container(Attrs(Row, Expand, Clip, CrossMid, Gap(4), Pad2(4, 8),
 		MinHeight(36),
 		UseSurface(SurfaceCanvas), BorderColorVec(CurrentColorScheme.Surfaces.Panel.Border), BorderWidth(1)), func() {
-		Icon(SymSearch, FontSize(11))
+		Icon(IcoSearch, FontSize(11))
 
 		Container(Attrs(Grow(1), Expand, Extrinsic, Clip), func() {
 			sz := GetAvailableSize()
@@ -1019,7 +1019,7 @@ func findClearButton() bool {
 		if PressAction() {
 			clicked = true
 		}
-		Icon(SymICross, FontSize(11))
+		Icon(IcoX, FontSize(11))
 	})
 	return clicked
 }
@@ -1696,15 +1696,15 @@ func diffFileHeaderView(srcIdx int, r DiffRow, width, h f32, view *DiffView) (cl
 		}
 		Element(Attrs(Float(0, h-0.5), FixSize(width, 0.5), BackgroundVec(CurrentColorScheme.Surfaces.Panel.Border)))
 		Container(Attrs(FixSize(22, 28), Center), func() {
-			chevron := SymDown
+			chevron := IcoChevronDown
 			if collapsed {
-				chevron = SymRight
+				chevron = IcoChevronRight
 			}
 			Icon(chevron, FontSize(14))
 		})
-		icon := SymFile
+		icon := IcoFile
 		if isImagePath(filePath) {
-			icon = SymImage
+			icon = IcoImage
 		}
 		Icon(icon, FontSize(16), TextColorVec(CurrentColorScheme.List.Muted))
 		Container(Attrs(Grow(1), Expand, Extrinsic, Clip, MainAlign(AlignMiddle), Gap(2)), func() {

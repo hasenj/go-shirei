@@ -37,7 +37,7 @@ func root() {
 	Label("EscapeHatchBackendContext + ext/camera → *image.RGBA → UseImage", FontSize(13), TextColor(0, 0, 40, 1))
 
 	disabled := busy
-	if Button(SymImage, "Take photo") && !disabled {
+	if Button(IcoImage, "Take photo") && !disabled {
 		busy = true
 		status = "Opening camera…"
 		dest := &photo

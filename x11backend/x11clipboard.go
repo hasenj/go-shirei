@@ -7,7 +7,10 @@ import (
 	"os"
 
 	"github.com/cli/browser"
+	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/xproto"
+	"go.hasen.dev/shirei"
+	"go.hasen.dev/shirei/internal/urilist"
 )
 
 // clipDebugf logs clipboard/selection activity when SHIREI_X11_DEBUG=1.
@@ -56,6 +59,19 @@ var (
 	atomIncr      xproto.Atom // INCR (chunked transfer; we only detect it)
 	atomPasteProp xproto.Atom // property on our window the selection lands on
 
+	atomXdndAware      xproto.Atom
+	atomXdndEnter      xproto.Atom
+	atomXdndPosition   xproto.Atom
+	atomXdndStatus     xproto.Atom
+	atomXdndLeave      xproto.Atom
+	atomXdndDrop       xproto.Atom
+	atomXdndFinished   xproto.Atom
+	atomXdndSelection  xproto.Atom
+	atomXdndActionCopy xproto.Atom
+	atomXdndTypeList   xproto.Atom
+	atomTextURIList    xproto.Atom
+	atomXdndProp       xproto.Atom
+
 	clipboardText string // text we currently offer as CLIPBOARD owner
 
 	lastEventTime xproto.Timestamp // most recent server timestamp, for selection ops
@@ -69,6 +85,19 @@ func initClipboard() {
 	atomTargets = internAtom("TARGETS")
 	atomIncr = internAtom("INCR")
 	atomPasteProp = internAtom("SHIREI_SELECTION")
+
+	atomXdndAware = internAtom("XdndAware")
+	atomXdndEnter = internAtom("XdndEnter")
+	atomXdndPosition = internAtom("XdndPosition")
+	atomXdndStatus = internAtom("XdndStatus")
+	atomXdndLeave = internAtom("XdndLeave")
+	atomXdndDrop = internAtom("XdndDrop")
+	atomXdndFinished = internAtom("XdndFinished")
+	atomXdndSelection = internAtom("XdndSelection")
+	atomXdndActionCopy = internAtom("XdndActionCopy")
+	atomXdndTypeList = internAtom("XdndTypeList")
+	atomTextURIList = internAtom("text/uri-list")
+	atomXdndProp = internAtom("SHIREI_XDND_SELECTION")
 }
 
 // openURL opens url in the system browser (FrameOutputData.OpenURL). Errors ignored.
@@ -151,6 +180,9 @@ func handleSelectionRequest(e xproto.SelectionRequestEvent) {
 // handleSelectionNotify reads the converted selection off our property and stashes
 // it for injection next frame. Reports whether a frame should run.
 func handleSelectionNotify(e xproto.SelectionNotifyEvent) bool {
+	if atomXdndSelection != 0 && e.Selection == atomXdndSelection {
+		return handleXdndSelectionNotify(e)
+	}
 	if e.Property == 0 {
 		clipDebugf("SelectionNotify: property None (no owner / target refused)")
 		return false // no owner, or the owner refused the UTF8_STRING target
@@ -170,6 +202,178 @@ func handleSelectionNotify(e xproto.SelectionNotifyEvent) bool {
 	currentWindow.pendingPaste = string(r.Value)
 	currentWindow.hasPendingPaste = true
 	return true
+}
+
+func xdndStatusMessage(target, source xproto.Window, accepted bool, action xproto.Atom) xproto.ClientMessageEvent {
+	var flags, act uint32
+	if accepted {
+		flags = 1 // accept drop; bit 1 = 0 so source keeps sending XdndPosition
+		act = uint32(action)
+	}
+	return xproto.ClientMessageEvent{
+		Format: 32,
+		Window: source,
+		Type:   atomXdndStatus,
+		Data:   xproto.ClientMessageDataUnionData32New([]uint32{uint32(target), flags, 0, 0, act}),
+	}
+}
+
+func xdndFinishedMessage(target, source xproto.Window, accepted bool, action xproto.Atom) xproto.ClientMessageEvent {
+	var flags, act uint32
+	if accepted {
+		flags = 1
+		act = uint32(action)
+	}
+	return xproto.ClientMessageEvent{
+		Format: 32,
+		Window: source,
+		Type:   atomXdndFinished,
+		Data:   xproto.ClientMessageDataUnionData32New([]uint32{uint32(target), flags, act, 0, 0}),
+	}
+}
+
+func xdndPositionCoords(packed uint32) (int16, int16) {
+	return int16(packed >> 16), int16(packed & 0xffff)
+}
+
+func xdndHasAtom(atoms []uint32, want xproto.Atom) bool {
+	if want == 0 {
+		return false
+	}
+	for _, a := range atoms {
+		if xproto.Atom(a) == want {
+			return true
+		}
+	}
+	return false
+}
+
+func handleXdndClientMessage(e xproto.ClientMessageEvent) bool {
+	if e.Format != 32 {
+		return false
+	}
+	switch e.Type {
+	case atomXdndEnter:
+		if atomXdndEnter == 0 {
+			return false
+		}
+		source := xproto.Window(e.Data.Data32[0])
+		ver := (e.Data.Data32[1] >> 24) & 0xff
+		if ver > 5 {
+			ver = 5
+		}
+		has := xdndHasAtom(e.Data.Data32[2:5], atomTextURIList)
+		if !has && e.Data.Data32[1]&1 != 0 && atomXdndTypeList != 0 && X != nil {
+			if r, err := xproto.GetProperty(X, false, source, atomXdndTypeList, xproto.AtomAtom, 0, 1024).Reply(); err == nil && r != nil {
+				for i := 0; i+4 <= len(r.Value); i += 4 {
+					if xproto.Atom(xgb.Get32(r.Value[i:])) == atomTextURIList {
+						has = true
+						break
+					}
+				}
+			}
+		}
+		currentWindow.xdnd = xdndState{
+			source:     source,
+			version:    ver,
+			hasURIList: has,
+		}
+		return false
+
+	case atomXdndPosition:
+		if atomXdndPosition == 0 {
+			return false
+		}
+		source := xproto.Window(e.Data.Data32[0])
+		if source == 0 || source != currentWindow.xdnd.source {
+			return false
+		}
+		rootX, rootY := xdndPositionCoords(e.Data.Data32[2])
+		scale := currentWindow.windowScale
+		if scale <= 0 {
+			scale = 1
+		}
+		if !shirei.GetHost().WindowPositionKnown {
+			updateWindowPosition(currentWindow)
+		}
+		if shirei.GetHost().WindowPositionKnown {
+			wp := shirei.GetHost().WindowPosition
+			shirei.GetInputState().MousePoint = shirei.Vec2{
+				float32(rootX)/scale - wp[0],
+				float32(rootY)/scale - wp[1],
+			}
+		}
+		if X != nil {
+			reply := xdndStatusMessage(currentWindow.win, source, currentWindow.xdnd.hasURIList, atomXdndActionCopy)
+			xproto.SendEvent(X, false, source, 0, string(reply.Bytes()))
+			X.Sync()
+		}
+		return currentWindow.xdnd.hasURIList
+
+	case atomXdndLeave:
+		if atomXdndLeave == 0 {
+			return false
+		}
+		if xproto.Window(e.Data.Data32[0]) == currentWindow.xdnd.source && !currentWindow.xdnd.awaitingDrop {
+			currentWindow.xdnd = xdndState{}
+			shirei.GetInputState().MousePoint = shirei.Vec2{-1, -1}
+			return true
+		}
+		return false
+
+	case atomXdndDrop:
+		if atomXdndDrop == 0 {
+			return false
+		}
+		source := xproto.Window(e.Data.Data32[0])
+		ts := xproto.Timestamp(e.Data.Data32[2])
+		if !currentWindow.xdnd.hasURIList || source == 0 || source != currentWindow.xdnd.source {
+			if currentWindow.xdnd.version >= 2 && source != 0 && X != nil {
+				reply := xdndFinishedMessage(currentWindow.win, source, false, 0)
+				xproto.SendEvent(X, false, source, 0, string(reply.Bytes()))
+				X.Sync()
+			}
+			currentWindow.xdnd = xdndState{}
+			return false
+		}
+		currentWindow.xdnd.awaitingDrop = true
+		if X != nil {
+			xproto.ConvertSelection(X, currentWindow.win, atomXdndSelection, atomTextURIList, atomXdndProp, ts)
+			X.Sync()
+		}
+		return false
+	}
+	return false
+}
+
+func handleXdndSelectionNotify(e xproto.SelectionNotifyEvent) bool {
+	st := currentWindow.xdnd
+	currentWindow.xdnd = xdndState{}
+	var paths []string
+	if e.Property != 0 && X != nil {
+		r, err := xproto.GetProperty(X, true, currentWindow.win, e.Property,
+			xproto.GetPropertyTypeAny, 0, 1<<22).Reply()
+		if err == nil && r != nil && r.Type != atomIncr {
+			paths = urilist.Parse(string(r.Value))
+		}
+	}
+	if len(paths) > 0 {
+		currentWindow.pendingDroppedFiles = append(currentWindow.pendingDroppedFiles, paths...)
+	}
+	if st.source != 0 && X != nil {
+		reply := xdndFinishedMessage(currentWindow.win, st.source, len(paths) > 0, atomXdndActionCopy)
+		xproto.SendEvent(X, false, st.source, 0, string(reply.Bytes()))
+		X.Sync()
+	}
+	return len(paths) > 0
+}
+
+func flushPendingDroppedFiles() {
+	if len(currentWindow.pendingDroppedFiles) == 0 {
+		return
+	}
+	shirei.GetFrameInput().DroppedFiles = append(shirei.GetFrameInput().DroppedFiles, currentWindow.pendingDroppedFiles...)
+	currentWindow.pendingDroppedFiles = nil
 }
 
 // injectPendingPaste delivers a previously-read paste as typed text at the start

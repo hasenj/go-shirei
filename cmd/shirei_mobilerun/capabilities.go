@@ -377,7 +377,11 @@ func moduleDirsForPackage(pkgDir string) ([]string, error) {
 		seen[dir] = true
 		dirs = append(dirs, dir)
 	}
-	// Always include the package's own module (in case list edge cases).
+	// Always include the package directory itself and its module root.
+	if absPkg, err := filepath.Abs(pkgDir); err == nil && absPkg != "" && !seen[absPkg] {
+		seen[absPkg] = true
+		dirs = append(dirs, absPkg)
+	}
 	if mod := findModuleRoot(pkgDir); mod != "" && !seen[mod] {
 		dirs = append(dirs, mod)
 	}

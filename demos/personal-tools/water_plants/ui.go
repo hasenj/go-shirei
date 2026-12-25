@@ -190,34 +190,34 @@ func kindVisuals(kind PlantKind, dark bool) (IconGlyph, Vec4, Vec4) {
 	switch kind {
 	case KindFern:
 		if dark {
-			return TypSpiral, Vec4{158, 38, 22, 1}, Vec4{156, 62, 68, 1}
+			return IcoOrbit, Vec4{158, 38, 22, 1}, Vec4{156, 62, 68, 1}
 		}
-		return TypSpiral, Vec4{158, 46, 90, 1}, Vec4{158, 54, 30, 1}
+		return IcoOrbit, Vec4{158, 46, 90, 1}, Vec4{158, 54, 30, 1}
 	case KindTree:
 		if dark {
-			return TypTree, Vec4{124, 34, 22, 1}, Vec4{122, 56, 68, 1}
+			return IcoTrees, Vec4{124, 34, 22, 1}, Vec4{122, 56, 68, 1}
 		}
-		return TypTree, Vec4{122, 42, 90, 1}, Vec4{124, 48, 28, 1}
+		return IcoTrees, Vec4{122, 42, 90, 1}, Vec4{124, 48, 28, 1}
 	case KindTrailing:
 		if dark {
-			return TypWaves, Vec4{172, 38, 22, 1}, Vec4{172, 60, 68, 1}
+			return IcoWaves, Vec4{172, 38, 22, 1}, Vec4{172, 60, 68, 1}
 		}
-		return TypWaves, Vec4{172, 48, 90, 1}, Vec4{174, 54, 28, 1}
+		return IcoWaves, Vec4{172, 48, 90, 1}, Vec4{174, 54, 28, 1}
 	case KindFlowering:
 		if dark {
-			return TypStarburst, Vec4{340, 36, 23, 1}, Vec4{342, 68, 74, 1}
+			return IcoSparkles, Vec4{340, 36, 23, 1}, Vec4{342, 68, 74, 1}
 		}
-		return TypStarburst, Vec4{342, 56, 92, 1}, Vec4{342, 54, 38, 1}
+		return IcoSparkles, Vec4{342, 56, 92, 1}, Vec4{342, 54, 38, 1}
 	case KindSucculent:
 		if dark {
-			return TypWeatherSunny, Vec4{86, 34, 22, 1}, Vec4{86, 56, 68, 1}
+			return IcoSun, Vec4{86, 34, 22, 1}, Vec4{86, 56, 68, 1}
 		}
-		return TypWeatherSunny, Vec4{88, 44, 90, 1}, Vec4{88, 48, 28, 1}
+		return IcoSun, Vec4{88, 44, 90, 1}, Vec4{88, 48, 28, 1}
 	default:
 		if dark {
-			return TypLeaf, Vec4{142, 40, 22, 1}, Vec4{140, 64, 68, 1}
+			return IcoLeaf, Vec4{142, 40, 22, 1}, Vec4{140, 64, 68, 1}
 		}
-		return TypLeaf, Vec4{142, 48, 90, 1}, Vec4{142, 54, 28, 1}
+		return IcoLeaf, Vec4{142, 48, 90, 1}, Vec4{142, 54, 28, 1}
 	}
 }
 
@@ -286,7 +286,7 @@ func headerView(pal botanicalPalette) {
 			FixSize(38, 38), Corners(11), Center,
 			Background(146, 52, 36, 1), Grad(8, 4, -8, 0),
 		), func() {
-			Icon(TypLeaf, FontSize(22), TextColor(0, 0, 100, 1))
+			Icon(IcoLeaf, FontSize(22), TextColor(0, 0, 100, 1))
 		})
 
 		Container(Attrs(Grow(1), Gap(1)), func() {
@@ -295,16 +295,16 @@ func headerView(pal botanicalPalette) {
 		})
 
 		// Light / Dark toggle button
-		themeIcon := TypWeatherNight
+		themeIcon := IcoMoon
 		if state.DarkMode {
-			themeIcon = TypWeatherSunny
+			themeIcon = IcoSun
 		}
 		if iconActionButton("toggle-theme", themeIcon, pal.headerBtnBg, pal.headerBtnHover, pal.headerBtnBorder, pal.textPrimary) {
 			state.DarkMode = !state.DarkMode
 		}
 
 		// Add plant primary button
-		if iconActionButton("add-plant", TypPlus, Vec4{146, 50, 38, 1}, Vec4{146, 54, 33, 1}, Vec4{146, 50, 34, 1}, Vec4{0, 0, 100, 1}) {
+		if iconActionButton("add-plant", IcoPlus, Vec4{146, 50, 38, 1}, Vec4{146, 54, 33, 1}, Vec4{146, 50, 34, 1}, Vec4{0, 0, 100, 1}) {
 			state.openAdd()
 		}
 	})
@@ -371,7 +371,7 @@ func summaryCardView(pal botanicalPalette, sum SummaryCounts) {
 
 			if sum.WateredToday > 0 {
 				Container(Attrs(Row, CrossMid, Gap(3), Pad2(2, 7), Corners(99), BackgroundVec(pal.happyBg)), func() {
-					Icon(TypTick, FontSize(12), TextColorVec(pal.happyText))
+					Icon(IcoCheck, FontSize(12), TextColorVec(pal.happyText))
 					Label(fmt.Sprintf("%d today", sum.WateredToday), FontSize(11), FontWeight(WeightSemibold), TextColorVec(pal.happyText))
 				})
 			}
@@ -489,7 +489,7 @@ func errorBannerView(pal botanicalPalette, msg string) {
 		Row, Expand, CrossMid, Pad2(8, 12), Corners(10), Gap(8),
 		BackgroundVec(pal.overdueBg), BorderWidth(1), BorderColorVec(pal.overdueAccent),
 	), func() {
-		Icon(TypWarning, FontSize(15), TextColorVec(pal.overdueText))
+		Icon(IcoTriangleAlert, FontSize(15), TextColorVec(pal.overdueText))
 		Label("Save error: "+msg, FontSize(12), TextColorVec(pal.overdueText))
 	})
 }
@@ -499,7 +499,7 @@ func undoBannerView(pal botanicalPalette, undo *UndoRecord) {
 		Row, Expand, CrossMid, Pad2(8, 12), Corners(11), Gap(8),
 		BackgroundVec(pal.undoBg), BorderWidth(1), BorderColorVec(pal.undoBorder),
 	), func() {
-		Icon(TypTick, FontSize(15), TextColorVec(pal.undoText))
+		Icon(IcoCheck, FontSize(15), TextColorVec(pal.undoText))
 		Container(Attrs(Grow(1)), func() {
 			Label("Watered "+undo.Plant.Name, FontSize(12.5), FontWeight(WeightMedium), TextColorVec(pal.undoText))
 		})
@@ -555,7 +555,7 @@ func emptyListView(pal botanicalPalette) {
 		Expand, Pad2(36, 20), Corners(14), Center, Gap(8),
 		BackgroundVec(pal.cardBg), BorderWidth(1), BorderColorVec(pal.cardBorder),
 	), func() {
-		Icon(TypLeaf, FontSize(30), TextColorVec(pal.happyAccent))
+		Icon(IcoLeaf, FontSize(30), TextColorVec(pal.happyAccent))
 		Label(msg, FontSize(15), FontWeight(WeightSemibold), TextColorVec(pal.textPrimary))
 		Label(sub, FontSize(12.5), TextColorVec(pal.textMuted))
 	})
@@ -622,13 +622,13 @@ func plantCardView(pal botanicalPalette, p *Plant) {
 						var pillIcon IconGlyph
 						switch ps.Urgency {
 						case UrgencyOverdue:
-							pillIcon = TypWarning
+							pillIcon = IcoTriangleAlert
 						case UrgencyToday:
-							pillIcon = TypTime
+							pillIcon = IcoClock
 						case UrgencyWateredToday:
-							pillIcon = TypTick
+							pillIcon = IcoCheck
 						default:
-							pillIcon = TypCalendar
+							pillIcon = IcoCalendar
 						}
 						Icon(pillIcon, FontSize(11.5), TextColorVec(pillText))
 						Label(ps.DueHeadline(), FontSize(11), FontWeight(WeightSemibold), TextColorVec(pillText))
@@ -685,7 +685,7 @@ func oneTapWaterButton(pal botanicalPalette, p *Plant, ps PlantStatus) {
 		activeBg = pal.doneBtnHover
 		border = pal.doneBtnBorder
 		fg = pal.doneBtnText
-		icon = TypTick
+		icon = IcoCheck
 		text = "Done"
 	case isThirsty:
 		bg = pal.waterPrimaryBg
@@ -693,7 +693,7 @@ func oneTapWaterButton(pal botanicalPalette, p *Plant, ps PlantStatus) {
 		activeBg = pal.waterPrimaryActive
 		border = pal.waterPrimaryBg
 		fg = pal.waterPrimaryText
-		icon = TypWeatherShower
+		icon = IcoCloudRain
 		text = "Water"
 		borderW = 0
 	default:
@@ -702,7 +702,7 @@ func oneTapWaterButton(pal botanicalPalette, p *Plant, ps PlantStatus) {
 		activeBg = pal.waterSoftHover
 		border = pal.waterSoftBorder
 		fg = pal.waterSoftText
-		icon = TypWeatherShower
+		icon = IcoCloudRain
 		text = "Water"
 	}
 
@@ -754,7 +754,7 @@ func detailModalView(pal botanicalPalette, p *Plant) {
 		Container(Attrs(Row, Expand, CrossMid, Gap(8)), func() {
 			Label(p.Name, FontSize(16), FontWeight(WeightBold))
 			Filler(1)
-			if CtrlButton(SymICross, "Close", true) {
+			if CtrlButton(IcoX, "Close", true) {
 				state.closeDetail()
 			}
 		})
@@ -771,11 +771,11 @@ func detailModalView(pal botanicalPalette, p *Plant) {
 			})
 			if !ps.WateredToday {
 				NextButtonType(ButtonPrimary)
-				if CtrlButton(TypWeatherShower, "Water", true) {
+				if CtrlButton(IcoCloudRain, "Water", true) {
 					state.WaterNow(p)
 				}
 			} else if p.PrevLastWatered != "" {
-				if CtrlButton(SymUndo, "Undo", true) {
+				if CtrlButton(IcoUndo2, "Undo", true) {
 					state.ToggleWaterToday(p)
 				}
 			}
@@ -787,7 +787,7 @@ func detailModalView(pal botanicalPalette, p *Plant) {
 		Container(Attrs(Row, Expand, CrossMid, Gap(8), Pad4(4, 0, 0, 0)), func() {
 			if state.ConfirmDelete {
 				NextButtonType(ButtonDestructive)
-				if CtrlButton(SymDelete, "Confirm Delete", true) {
+				if CtrlButton(IcoTrash2, "Confirm Delete", true) {
 					state.deleteSelected()
 				}
 				if CtrlButton(NoIcon, "Keep", true) {
@@ -795,7 +795,7 @@ func detailModalView(pal botanicalPalette, p *Plant) {
 				}
 			} else {
 				NextButtonType(ButtonDestructive)
-				if CtrlButton(SymDelete, "Delete", true) {
+				if CtrlButton(IcoTrash2, "Delete", true) {
 					state.ConfirmDelete = true
 				}
 			}
@@ -804,7 +804,7 @@ func detailModalView(pal botanicalPalette, p *Plant) {
 
 			NextButtonType(ButtonPrimary)
 			NextButtonDisabled(strings.TrimSpace(state.EditName) == "")
-			if CtrlButton(SymPass, "Save", true) {
+			if CtrlButton(IcoCircleCheck, "Save", true) {
 				state.saveDetail()
 			}
 		})
@@ -814,10 +814,10 @@ func detailModalView(pal botanicalPalette, p *Plant) {
 func addPlantModalView(pal botanicalPalette) {
 	Modal(modalWidth(), func() { state.ShowAdd = false }, func() {
 		Container(Attrs(Row, Expand, CrossMid, Gap(8)), func() {
-			Icon(TypLeaf, FontSize(18), TextColorVec(pal.happyAccent))
+			Icon(IcoLeaf, FontSize(18), TextColorVec(pal.happyAccent))
 			Label("Add Houseplant", FontSize(16), FontWeight(WeightBold))
 			Filler(1)
-			if CtrlButton(SymICross, "Close", true) {
+			if CtrlButton(IcoX, "Close", true) {
 				state.ShowAdd = false
 			}
 		})
@@ -831,7 +831,7 @@ func addPlantModalView(pal botanicalPalette) {
 			Filler(1)
 			NextButtonType(ButtonPrimary)
 			NextButtonDisabled(strings.TrimSpace(state.AddName) == "")
-			if CtrlButton(SymPlus, "Add Plant", true) {
+			if CtrlButton(IcoPlus, "Add Plant", true) {
 				state.submitAdd()
 			}
 		})
@@ -862,13 +862,13 @@ func plantFormFields(pal botanicalPalette, name, location *string, interval *int
 		Container(Attrs(Row, Expand, CrossMid), func() {
 			Label("Water every", FontSize(11.5), FontWeight(WeightSemibold), TextColorVec(pal.textMuted))
 			Filler(1)
-			if CtrlButton(SymMinus, "", *interval > 1) {
+			if CtrlButton(IcoMinus, "", *interval > 1) {
 				*interval--
 			}
 			Spacer(6)
 			Label(fmt.Sprintf("%d days", *interval), FontSize(13), FontWeight(WeightBold))
 			Spacer(6)
-			if CtrlButton(SymPlus, "", *interval < 90) {
+			if CtrlButton(IcoPlus, "", *interval < 90) {
 				*interval++
 			}
 		})

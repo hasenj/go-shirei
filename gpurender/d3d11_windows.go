@@ -106,6 +106,7 @@ struct VSIn {
     float4 uv : TEXCOORD1;
     float4 color : TEXCOORD2;
     float4 color2 : TEXCOORD3;
+    float4 param : TEXCOORD4;
 };
 
 struct VSOut {
@@ -114,6 +115,7 @@ struct VSOut {
     float4 color2 : COLOR1;
     float2 uv : TEXCOORD0;
     float2 corner : TEXCOORD1;
+    float4 param : TEXCOORD2;
 };
 
 VSOut vs_main(VSIn inn, uint vid : SV_VertexID) {
@@ -127,6 +129,7 @@ VSOut vs_main(VSIn inn, uint vid : SV_VertexID) {
     o.color2 = inn.color2;
     o.uv = inn.uv.xy + c * inn.uv.zw;
     o.corner = c;
+    o.param = inn.param;
     return o;
 }
 
@@ -158,11 +161,13 @@ float clipCov(float2 pos) {
 float4 ps_main(VSOut inn) : SV_Target {
     float4 outc;
     if (mode == 0) {
-        float4 c = lerp(inn.color, inn.color2, inn.corner.y);
+        float t = saturate(inn.param.x + inn.corner.x * inn.param.y + inn.corner.y * inn.param.z);
+        float4 c = lerp(inn.color, inn.color2, t);
         outc = float4(c.rgb * c.a, c.a);
     } else if (mode == 1) {
         float cov = tex.Sample(samp, inn.uv).r;
-        float4 c = lerp(inn.color, inn.color2, inn.corner.y);
+        float t = saturate(inn.param.x + inn.corner.x * inn.param.y + inn.corner.y * inn.param.z);
+        float4 c = lerp(inn.color, inn.color2, t);
         float a = c.a * cov;
         outc = float4(c.rgb * a, a);
     } else if (mode == 3 || mode == 4) {
@@ -185,6 +190,47 @@ float4 ps_main(VSOut inn) : SV_Target {
         }
         rgb = saturate(rgb);
         outc = float4(rgb * inn.color.a, inn.color.a);
+    } else if (mode == 6) {
+        float t = saturate(length(inn.param.xy + inn.corner * inn.param.zw));
+        float4 c = lerp(inn.color, inn.color2, t);
+        outc = float4(c.rgb * c.a, c.a);
+    } else if (mode == 7) {
+        float cov = tex.Sample(samp, inn.uv).r;
+        float t = saturate(length(inn.param.xy + inn.corner * inn.param.zw));
+        float4 c = lerp(inn.color, inn.color2, t);
+        float a = c.a * cov;
+        outc = float4(c.rgb * a, a);
+    } else if (mode == 8) {
+        float2 p = inn.uv;
+        float rad = inn.color2.x;
+        float sH = inn.color2.y;
+        float sV = inn.color2.z;
+        float startPhase = inn.color2.w;
+        float dashLen = inn.param.x;
+        float gapLen = inn.param.y;
+        float signedRMid = inn.param.z;
+        float covOut = saturate(0.5 - (length(p) - rad));
+        float rx = max(0.0, rad - sH);
+        float ry = max(0.0, rad - sV);
+        float covIn = 1.0;
+        if (rx > 0.0 && ry > 0.0) {
+            float2 ab = float2(rx, ry);
+            float k0 = length(p / ab);
+            float k1 = length(p / (ab * ab));
+            float dIn = (k0 < 1e-5) ? -min(rx, ry) : (k0 * (k0 - 1.0)) / max(k1, 1e-5);
+            covIn = saturate(0.5 + dIn);
+        }
+        float ringCov = saturate(covOut + covIn - 1.0);
+        float theta = (signedRMid >= 0.0) ? atan2(p.y, p.x) : atan2(p.x, p.y);
+        float arcDist = startPhase + theta * abs(signedRMid);
+        float period = max(dashLen + gapLen, 1e-5);
+        float halfDash = 0.5 * dashLen;
+        float halfPer = 0.5 * period;
+        float xMod = arcDist - halfDash + halfPer;
+        float u = xMod - period * floor(xMod / period) - halfPer;
+        float covDash = saturate(0.5 - (abs(u) - halfDash));
+        float a = inn.color.a * ringCov * covDash;
+        outc = float4(inn.color.rgb * a, a);
     } else {
         float4 t = tex.Sample(samp, inn.uv);
         outc = t * inn.color.a;
@@ -442,14 +488,15 @@ func createPipeline() error {
 	}
 
 	// HLSL "TEXCOORD0" is semantic TEXCOORD index 0, not the name "TEXCOORD0".
-	elems := [4]inputElem{
+	elems := [5]inputElem{
 		{&semTEXCOORD[0], 0, dxgiFmtRGBA32Float, 0, 0, d3dInputPerInstance, 1},
 		{&semTEXCOORD[0], 1, dxgiFmtRGBA32Float, 0, 16, d3dInputPerInstance, 1},
 		{&semTEXCOORD[0], 2, dxgiFmtRGBA32Float, 0, 32, d3dInputPerInstance, 1},
 		{&semTEXCOORD[0], 3, dxgiFmtRGBA32Float, 0, 48, d3dInputPerInstance, 1},
+		{&semTEXCOORD[0], 4, dxgiFmtRGBA32Float, 0, 64, d3dInputPerInstance, 1},
 	}
 	hr = comCall(d3dDev, devCreateInputLayout,
-		uintptr(unsafe.Pointer(&elems[0])), 4, vsPtr, vsLen, uintptr(unsafe.Pointer(&d3dLayout)))
+		uintptr(unsafe.Pointer(&elems[0])), 5, vsPtr, vsLen, uintptr(unsafe.Pointer(&d3dLayout)))
 	if failed(hr) || d3dLayout == 0 {
 		return fmt.Errorf("CreateInputLayout hr=%s", hrStr(hr))
 	}
@@ -640,6 +687,13 @@ func gpuSubmit(dest unsafe.Pointer, w, h int, quads []Quad, batches []Batch, upl
 					}
 				}
 			}
+		case texFillRadial:
+			mode = 6
+		case texGlyphRadial:
+			srvs[0] = d3dGlyphSRV
+			mode = 7
+		case texDashCorner:
+			mode = 8
 		}
 		comCall(d3dCtx, ctxPSSetShaderResources, 0, 2, uintptr(unsafe.Pointer(&srvs[0])))
 

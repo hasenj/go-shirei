@@ -3,6 +3,7 @@ package shirei
 import (
 	"image"
 	"image/color"
+	"math"
 	"time"
 )
 
@@ -341,7 +342,7 @@ func (r *SoftRenderer) renderOne(s *Surface) {
 // painting it overwrites every pixel and the white clear can be skipped. Called
 // only for the backmost surface, where no clip or group transparency is in effect.
 func (r *SoftRenderer) coversViewportOpaque(s *Surface) bool {
-	if s.Stroke != 0 || s.ImageId != 0 || s.GlyphId != 0 || s.GlyphRunCount != 0 || s.Transparency != 0 {
+	if s.Stroke != 0 || s.Stroke4 != (Vec4{}) || s.ImageId != 0 || s.GlyphId != 0 || s.GlyphRunCount != 0 || s.Transparency != 0 {
 		return false
 	}
 	if s.Corners != (Vec4{}) || s.Color1[3] < 1 || s.Color2[3] < 1 {
@@ -366,7 +367,7 @@ func (r *SoftRenderer) visible(s *Surface) bool {
 		return true
 	case s.ImageId > 0: // image
 		return true
-	case s.Stroke > 0: // border
+	case s.Stroke > 0 || s.Stroke4 != (Vec4{}): // border
 		return true
 	case s.Color2 != s.Color1: // gradient
 		return true
@@ -385,7 +386,7 @@ func (r *SoftRenderer) drawContent(s *Surface) {
 		r.drawGlyph(s)
 	case s.ImageId > 0:
 		r.drawImage(s)
-	case s.Stroke > 0:
+	case s.Stroke > 0 || s.Stroke4 != (Vec4{}):
 		r.drawBorder(s)
 	case s.Color2 != s.Color1:
 		r.drawGradient(s)
@@ -436,21 +437,93 @@ func (r *SoftRenderer) drawSolid(s *Surface) {
 	}
 }
 
+type gradEval struct {
+	isRadial          bool
+	cx, cy            float32
+	dx, dy, invDenom  float32 // linear
+	invRx, invRy      float32 // radial
+}
+
+func makeGradEval(full image.Rectangle, gtype GradType, angle float32, offset Vec2) gradEval {
+	fw, fh := float32(full.Dx()), float32(full.Dy())
+	fx, fy := float32(full.Min.X), float32(full.Min.Y)
+	if gtype == GradRadial {
+		var invRx, invRy float32
+		if fw > 0 {
+			invRx = 2 / fw
+		}
+		if fh > 0 {
+			invRy = 2 / fh
+		}
+		return gradEval{
+			isRadial: true,
+			cx:       fx + (0.5+offset[0])*fw,
+			cy:       fy + (0.5+offset[1])*fh,
+			invRx:    invRx,
+			invRy:    invRy,
+		}
+	}
+	dx := float32(math.Sin(float64(angle)))
+	dy := float32(math.Cos(float64(angle)))
+	denom := fw*Absf32(dx) + fh*Absf32(dy)
+	var invDenom float32
+	if denom > 0 {
+		invDenom = 1 / denom
+	}
+	return gradEval{
+		cx:       fx + 0.5*fw,
+		cy:       fy + 0.5*fh,
+		dx:       dx,
+		dy:       dy,
+		invDenom: invDenom,
+	}
+}
+
+func (ge gradEval) evalT(px, py float32) float32 {
+	if ge.isRadial {
+		nx := (px - ge.cx) * ge.invRx
+		ny := (py - ge.cy) * ge.invRy
+		t := float32(math.Sqrt(float64(nx*nx + ny*ny)))
+		if t > 1 {
+			return 1
+		}
+		return t
+	}
+	return clamp01(0.5 + ((px-ge.cx)*ge.dx+(py-ge.cy)*ge.dy)*ge.invDenom)
+}
+
 func (r *SoftRenderer) drawGradient(s *Surface) {
 	dr := r.devRect(s.Rect)
 	c1 := HSLAColor(s.Color1)
 	c2 := HSLAColor(s.Color2)
+	// Fast path: row-invariant vertical linear gradient.
+	if s.GradType == GradLinear && s.GradAngle == 0 {
+		if s.Corners == (Vec4{}) {
+			r.gradientArea(dr, dr, c1, c2)
+			return
+		}
+		ni, nc := r.decompose(dr, s.Corners)
+		for i := 0; i < ni; i++ {
+			r.gradientArea(r.interiorBuf[i], dr, c1, c2)
+		}
+		for i := 0; i < nc; i++ {
+			cp := &r.cornerBuf[i]
+			r.gradientCorner(cp, dr, fillCornerMask(cp.rad), c1, c2)
+		}
+		return
+	}
+	ge := makeGradEval(dr, s.GradType, s.GradAngle, s.GradOffset)
 	if s.Corners == (Vec4{}) {
-		r.gradientArea(dr, dr, c1, c2)
+		r.gradientArea2D(dr, ge, c1, c2)
 		return
 	}
 	ni, nc := r.decompose(dr, s.Corners)
 	for i := 0; i < ni; i++ {
-		r.gradientArea(r.interiorBuf[i], dr, c1, c2)
+		r.gradientArea2D(r.interiorBuf[i], ge, c1, c2)
 	}
 	for i := 0; i < nc; i++ {
 		cp := &r.cornerBuf[i]
-		r.gradientCorner(cp, dr, fillCornerMask(cp.rad), c1, c2)
+		r.gradientCorner2D(cp, ge, fillCornerMask(cp.rad), c1, c2)
 	}
 }
 
@@ -524,75 +597,133 @@ func (r *SoftRenderer) decompose(dr image.Rectangle, corners Vec4) (ni, nc int) 
 }
 
 // drawBorder paints a border stroke fully inside the rect (outer edge flush with
-// the fill edge; thickness grows inward). The straight case is exact axis-aligned
-// bands. The rounded case is four straight bands plus four cached corner rings
-// (outer coverage minus inner coverage, keyed by radius + stroke); bands and rings
-// share integer boundaries so they tile without overlap.
+// the fill edge; thickness grows inward). Supports uniform and per-side widths,
+// and solid, dashed, or dotted styles on both square and rounded rects.
 func (r *SoftRenderer) drawBorder(s *Surface) {
 	c := HSLAColor(s.Color1)
-	o, sz := s.Rect.Origin, s.Rect.Size
-	// devOrigin (integer) subtracted before rounding: Round(v-k) == Round(v)-k, so
-	// the border stays flush with its corner arcs under a region-local translation.
-	ox, oy := float32(r.devOrigin.X), float32(r.devOrigin.Y)
-	X0, Y0 := o[0]*r.scale-ox, o[1]*r.scale-oy
-	X1, Y1 := (o[0]+sz[0])*r.scale-ox, (o[1]+sz[1])*r.scale-oy
-	strokeDev := s.Stroke * r.scale
-	if strokeDev <= 0 {
+	if c.A == 0 {
 		return
 	}
-	si := int(strokeDev + 0.5)
-	if si < 1 {
-		si = 1
+	st, sr, sb, sl := BorderResolveWidths(s, r.scale)
+	if st == 0 && sr == 0 && sb == 0 && sl == 0 {
+		return
+	}
+	dr := r.devRect(s.Rect)
+	ox0, oy0, ox1, oy1 := dr.Min.X, dr.Min.Y, dr.Max.X, dr.Max.Y
+	if ox1 <= ox0 || oy1 <= oy0 {
+		return
 	}
 
-	if s.Corners == (Vec4{}) {
-		ox0, oy0 := int(Roundf32(X0)), int(Roundf32(Y0))
-		ox1, oy1 := int(Roundf32(X1)), int(Roundf32(Y1))
-		ix0, iy0 := ox0+si, oy0+si
-		ix1, iy1 := ox1-si, oy1-si
-		if ix1 <= ix0 || iy1 <= iy0 { // stroke meets in the middle: solid fill
-			r.solidRect(image.Rect(ox0, oy0, ox1, oy1), c)
+	var tl, tr, br, bl int
+	if s.Corners != (Vec4{}) {
+		maxr := float32(min(ox1-ox0, oy1-oy0)) / 2
+		rd := func(v float32) int {
+			d := int(v*r.scale + 0.5)
+			if float32(d) > maxr {
+				d = int(maxr)
+			}
+			if d < 0 {
+				d = 0
+			}
+			return d
+		}
+		tl, tr, br, bl = rd(s.Corners[0]), rd(s.Corners[1]), rd(s.Corners[2]), rd(s.Corners[3])
+	}
+
+	if s.BorderStyle == BorderDashed {
+		EmitDashedBorder(dr, tl, tr, br, bl, st, sr, sb, sl,
+			func(rect image.Rectangle) { r.solidRect(rect, c) },
+			func(spec DashCornerSpec) { r.drawDashedCorner(spec, c) },
+		)
+		return
+	}
+	if s.BorderStyle == BorderDotted {
+		EmitDottedBorder(dr, tl, tr, br, bl, st, sr, sb, sl,
+			func(box image.Rectangle, d int) {
+				if cm := circleMask(d); cm != nil {
+					r.maskColor(box, cm.pix, cm.dim, c)
+				}
+			},
+		)
+		return
+	}
+
+	// Solid borders: square case.
+	if tl == 0 && tr == 0 && br == 0 && bl == 0 {
+		if s.Stroke4 == (Vec4{}) {
+			si := st
+			ix0, iy0 := ox0+si, oy0+si
+			ix1, iy1 := ox1-si, oy1-si
+			if ix1 <= ix0 || iy1 <= iy0 { // stroke meets in the middle: solid fill
+				r.solidRect(dr, c)
+				return
+			}
+			r.solidRect(image.Rect(ox0, oy0, ox1, iy0), c) // top
+			r.solidRect(image.Rect(ox0, iy1, ox1, oy1), c) // bottom
+			r.solidRect(image.Rect(ox0, iy0, ix0, iy1), c) // left
+			r.solidRect(image.Rect(ix1, iy0, ox1, iy1), c) // right
 			return
 		}
-		r.solidRect(image.Rect(ox0, oy0, ox1, iy0), c) // top
-		r.solidRect(image.Rect(ox0, iy1, ox1, oy1), c) // bottom
-		r.solidRect(image.Rect(ox0, iy0, ix0, iy1), c) // left
-		r.solidRect(image.Rect(ix1, iy0, ox1, iy1), c) // right
+		topY1 := min(oy1, oy0+st)
+		botY0 := max(topY1, oy1-sb)
+		leftX1 := min(ox1, ox0+sl)
+		rightX0 := max(leftX1, ox1-sr)
+		if st > 0 {
+			r.solidRect(image.Rect(ox0, oy0, ox1, topY1), c)
+		}
+		if sb > 0 {
+			r.solidRect(image.Rect(ox0, botY0, ox1, oy1), c)
+		}
+		if sl > 0 {
+			r.solidRect(image.Rect(ox0, topY1, leftX1, botY0), c)
+		}
+		if sr > 0 {
+			r.solidRect(image.Rect(rightX0, topY1, ox1, botY0), c)
+		}
 		return
 	}
 
-	x0i, y0i := int(Roundf32(X0)), int(Roundf32(Y0))
-	x1i, y1i := int(Roundf32(X1)), int(Roundf32(Y1))
-	maxr := float32(min(x1i-x0i, y1i-y0i)) / 2
-	rd := func(v float32) int {
-		d := int(v*r.scale + 0.5)
-		if float32(d) > maxr {
-			d = int(maxr)
-		}
-		if d < 0 {
-			d = 0
-		}
-		return d
+	// Solid borders: rounded case (uniform or per-side).
+	tlcx, tlcy := ox0+tl, oy0+tl
+	trcx, trcy := ox1-tr, oy0+tr
+	brcx, brcy := ox1-br, oy1-br
+	blcx, blcy := ox0+bl, oy1-bl
+
+	topY1 := min(oy1, oy0+st)
+	botY0 := max(topY1, oy1-sb)
+	leftX1 := min(ox1, ox0+sl)
+	rightX0 := max(leftX1, ox1-sr)
+
+	leftY0, leftY1 := tlcy, blcy
+	if tl == 0 {
+		leftY0 = topY1
 	}
-	tl, tr, br, bl := rd(s.Corners[0]), rd(s.Corners[1]), rd(s.Corners[2]), rd(s.Corners[3])
+	if bl == 0 {
+		leftY1 = botY0
+	}
+	rightY0, rightY1 := trcy, brcy
+	if tr == 0 {
+		rightY0 = topY1
+	}
+	if br == 0 {
+		rightY1 = botY0
+	}
 
-	// corner centers (same as fill corners — outer border arc matches fill radius)
-	tlcx, tlcy := x0i+tl, y0i+tl
-	trcx, trcy := x1i-tr, y0i+tr
-	brcx, brcy := x1i-br, y1i-br
-	blcx, blcy := x0i+bl, y1i-bl
+	if st > 0 && trcx > tlcx {
+		r.solidRect(image.Rect(tlcx, oy0, trcx, topY1), c)
+	}
+	if sb > 0 && brcx > blcx {
+		r.solidRect(image.Rect(blcx, botY0, brcx, oy1), c)
+	}
+	if sl > 0 && leftY1 > leftY0 {
+		r.solidRect(image.Rect(ox0, leftY0, leftX1, leftY1), c)
+	}
+	if sr > 0 && rightY1 > rightY0 {
+		r.solidRect(image.Rect(rightX0, rightY0, ox1, rightY1), c)
+	}
 
-	// straight edge bands between the corner centers, si thick from the rect edge
-	// inward. Outer edges use the same snapped integer refs the arcs are built from
-	// so bands stay flush with corner rings.
-	r.solidRect(image.Rect(tlcx, y0i, trcx, y0i+si), c) // top
-	r.solidRect(image.Rect(blcx, y1i-si, brcx, y1i), c) // bottom
-	r.solidRect(image.Rect(x0i, tlcy, x0i+si, blcy), c) // left
-	r.solidRect(image.Rect(x1i-si, trcy, x1i, brcy), c) // right
-
-	// corner rings; the canonical mask curves toward the top-left, flipped per corner
-	ringCorner := func(cx, cy, rad int, fh, fv bool) {
-		cm := borderCornerMask(rad, si)
+	ringCorner := func(cx, cy, rad, sH, sV int, fh, fv bool) {
+		cm := borderCornerMask(rad, sH, sV)
 		if cm == nil {
 			return
 		}
@@ -610,10 +741,105 @@ func (r *SoftRenderer) drawBorder(s *Surface) {
 		}
 		r.blendCornerSolid(box, cm, fh, fv, c)
 	}
-	ringCorner(tlcx, tlcy, tl, false, false)
-	ringCorner(trcx, trcy, tr, true, false)
-	ringCorner(brcx, brcy, br, true, true)
-	ringCorner(blcx, blcy, bl, false, true)
+	ringCorner(tlcx, tlcy, tl, sl, st, false, false)
+	ringCorner(trcx, trcy, tr, sr, st, true, false)
+	ringCorner(brcx, brcy, br, sr, sb, true, true)
+	ringCorner(blcx, blcy, bl, sl, sb, false, true)
+}
+
+// drawDashedCorner evaluates the exact same analytic SDF dashed corner arc as
+// gpurender's texDashCorner (mode 8) shader, guaranteeing CPU/GPU pixel parity.
+func (r *SoftRenderer) drawDashedCorner(spec DashCornerSpec, c color.NRGBA) {
+	area := spec.Box.Intersect(r.clip.rect)
+	if area.Empty() || c.A == 0 {
+		return
+	}
+	bw, bh := float32(spec.Box.Dx()), float32(spec.Box.Dy())
+	if bw <= 0 || bh <= 0 {
+		return
+	}
+	cr := r.clip.rect
+	cmask := r.clipMaskFor(area)
+	cstride := cr.Dx()
+	ga := r.galpha()
+	R, G, B, A := uint32(c.R), uint32(c.G), uint32(c.B), uint32(c.A)
+
+	rx := max(float32(0), spec.Rad-spec.SH)
+	ry := max(float32(0), spec.Rad-spec.SV)
+	hasInner := rx > 0 && ry > 0
+	var invRx, invRy, invRx2, invRy2 float32
+	if hasInner {
+		invRx, invRy = 1/rx, 1/ry
+		invRx2, invRy2 = invRx*invRx, invRy*invRy
+	}
+	minR := min(rx, ry)
+	rMid := Absf32(spec.SignedRMid)
+	period := spec.DashLen + spec.GapLen
+	if period <= 0 {
+		return
+	}
+	halfDash := 0.5 * spec.DashLen
+	halfPer := 0.5 * period
+
+	for y := area.Min.Y; y < area.Max.Y; y++ {
+		cy := (float32(y-spec.Box.Min.Y) + 0.5) / bh
+		py := spec.V + cy*spec.VH
+		i := y*r.fb.Stride + area.Min.X*4
+		ci := 0
+		if cmask != nil {
+			ci = (y-cr.Min.Y)*cstride + (area.Min.X - cr.Min.X)
+		}
+		for x := area.Min.X; x < area.Max.X; x++ {
+			cx := (float32(x-spec.Box.Min.X) + 0.5) / bw
+			px := spec.U + cx*spec.UW
+
+			dOut := float32(math.Sqrt(float64(px*px+py*py))) - spec.Rad
+			covOut := clamp01(0.5 - dOut)
+			covIn := float32(1)
+			if hasInner {
+				nx, ny := px*invRx, py*invRy
+				k0 := float32(math.Sqrt(float64(nx*nx + ny*ny)))
+				var dIn float32
+				if k0 < 1e-5 {
+					dIn = -minR
+				} else {
+					gx, gy := px*invRx2, py*invRy2
+					k1 := float32(math.Sqrt(float64(gx*gx + gy*gy)))
+					if k1 < 1e-5 {
+						k1 = 1e-5
+					}
+					dIn = k0 * (k0 - 1) / k1
+				}
+				covIn = clamp01(0.5 + dIn)
+			}
+			ringCov := clamp01(covOut + covIn - 1)
+			if ringCov > 0 {
+				var theta float32
+				if spec.SignedRMid >= 0 {
+					theta = float32(math.Atan2(float64(py), float64(px)))
+				} else {
+					theta = float32(math.Atan2(float64(px), float64(py)))
+				}
+				arcDist := spec.StartPhase + theta*rMid
+				xMod := arcDist - halfDash + halfPer
+				u := xMod - period*float32(math.Floor(float64(xMod/period))) - halfPer
+				sdDash := Absf32(u) - halfDash
+				covDash := clamp01(0.5 - sdDash)
+				cov := uint32(ringCov*covDash*255 + 0.5)
+				if cmask != nil {
+					cov = cov * uint32(cmask[ci]) / 255
+				}
+				if effA := A * cov / 255 * ga / 255; effA > 0 {
+					s0, s1, s2 := orderPremul(R, G, B, effA)
+					blendPixel(r.fb.Pix[i:i+4:i+4], s0, s1, s2, effA)
+				}
+			}
+			if cmask != nil {
+				ci++
+			}
+			i += 4
+		}
+	}
 }
 
 // -----------------------------------------------------------------------------
@@ -667,11 +893,9 @@ func (r *SoftRenderer) drawGlyph(s *Surface) {
 	r.maskColor(dest, bm.Alpha, bm.Stride, HSLAColor(s.Color1))
 }
 
-// drawImage paints an image surface (a loaded image, or a generated shadow).
-// Container images set ImageScale (fit to the surface height). Shadows set the
-// dest rect to the padded bitmap size. Scaling goes through scaledImage
-// (ScaleMotionFilter while size is moving, ScaleIdleFilter when idle); the scaled
-// premultiplied RGBA is then blitted with src-over.
+// drawImage paints an image surface (a loaded image, 9-slice, fitted image,
+// vector canvas, or generated shadow). Supports rounded clipping via s.Corners,
+// ImageFit modes, UV cropping, and 9-slice expansion.
 func (r *SoftRenderer) drawImage(s *Surface) {
 	imgData := LookupImage(s.ImageId)
 	if imgData == nil {
@@ -684,28 +908,80 @@ func (r *SoftRenderer) drawImage(s *Surface) {
 		return // not decoded yet (large images decode in the background)
 	}
 
-	dwl, dhl := s.Rect.Size[0], s.Rect.Size[1]
-	if s.ImageScale {
-		fit := s.Rect.Size[1] / float32(ih)
-		dwl, dhl = float32(iw)*fit, float32(ih)*fit
+	pushedClip := false
+	if s.Corners != (Vec4{}) {
+		r.pushClip(s)
+		pushedClip = true
 	}
-	x0 := int(Roundf32(s.Rect.Origin[0]*r.scale)) - r.devOrigin.X
-	y0 := int(Roundf32(s.Rect.Origin[1]*r.scale)) - r.devOrigin.Y
-	dw := int(Roundf32(dwl * r.scale))
-	dh := int(Roundf32(dhl * r.scale))
+	if pushedClip {
+		defer func() {
+			r.clip = r.clipStack[len(r.clipStack)-1]
+			r.clipStack = r.clipStack[:len(r.clipStack)-1]
+		}()
+	}
+
+	if s.ImageSlice != (Vec4{}) {
+		var cells [9]ImageSliceCell
+		n := ResolveImage9Slice(s, iw, ih, r.scale, r.devOrigin, &cells)
+		for i := 0; i < n; i++ {
+			cell := cells[i]
+			subRect := image.Rect(
+				b.Min.X+cell.Src.Min.X, b.Min.Y+cell.Src.Min.Y,
+				b.Min.X+cell.Src.Max.X, b.Min.Y+cell.Src.Max.Y,
+			)
+			subSrc := src.SubImage(subRect).(*image.RGBA)
+			scaled := scaledImage(s.ImageId, subSrc, cell.Dst.Dx(), cell.Dst.Dy())
+			r.blitPremul(cell.Dst, scaled.img, scaled.opaque)
+		}
+		return
+	}
+
+	dst, srcUV := ResolveImagePlacement(s, iw, ih)
+	if dst.Size[0] <= 0 || dst.Size[1] <= 0 {
+		return
+	}
+	x0 := int(Roundf32(dst.Origin[0]*r.scale)) - r.devOrigin.X
+	y0 := int(Roundf32(dst.Origin[1]*r.scale)) - r.devOrigin.Y
+	dw := int(Roundf32(dst.Size[0] * r.scale))
+	dh := int(Roundf32(dst.Size[1] * r.scale))
 	if dw <= 0 || dh <= 0 {
 		return
 	}
+
+	fullUV := srcUV.Origin == (Vec2{}) && srcUV.Size == (Vec2{1, 1})
+	cropSrc := src
+	if !fullUV {
+		cx0 := b.Min.X + int(Roundf32(clamp01(srcUV.Origin[0])*float32(iw)))
+		cy0 := b.Min.Y + int(Roundf32(clamp01(srcUV.Origin[1])*float32(ih)))
+		cx1 := b.Min.X + int(Roundf32(clamp01(srcUV.Origin[0]+srcUV.Size[0])*float32(iw)))
+		cy1 := b.Min.Y + int(Roundf32(clamp01(srcUV.Origin[1]+srcUV.Size[1])*float32(ih)))
+		if cx1 <= cx0 {
+			cx1 = min(b.Max.X, cx0+1)
+			cx0 = max(b.Min.X, cx1-1)
+		}
+		if cy1 <= cy0 {
+			cy1 = min(b.Max.Y, cy0+1)
+			cy0 = max(b.Min.Y, cy1-1)
+		}
+		cropRect := image.Rect(cx0, cy0, cx1, cy1).Intersect(b)
+		if cropRect.Empty() {
+			return
+		}
+		if cropRect != b {
+			cropSrc = src.SubImage(cropRect).(*image.RGBA)
+		}
+	}
+
 	// Pre-scaled images land at 1:1. Snap 1px dest jitter to the source so
 	// blitPremul dest matches src and scaledImage does not resample.
-	if s.ImageScale && absInt(dw-iw) <= 1 && absInt(dh-ih) <= 1 {
+	if s.ImageFit == ImageFitAuto && s.ImageScale && fullUV && absInt(dw-iw) <= 1 && absInt(dh-ih) <= 1 {
 		dw, dh = iw, ih
 	}
 	dest := image.Rect(x0, y0, x0+dw, y0+dh)
 
 	// Always go through scaledImage so the result is in Host.PixelOrder
 	// (even at 1:1 size — source image.RGBA is package R,G,B,A).
-	scaled := scaledImage(s.ImageId, src, dw, dh)
+	scaled := scaledImage(s.ImageId, cropSrc, dw, dh)
 	r.blitPremul(dest, scaled.img, scaled.opaque)
 }
 
@@ -897,6 +1173,108 @@ func (r *SoftRenderer) blendCornerSolid(box image.Rectangle, cm *cornerMask, fli
 
 func (r *SoftRenderer) gradientCorner(cp *cornerPlace, full image.Rectangle, cm *cornerMask, c1, c2 color.NRGBA) {
 	r.drawCorner(cp.rect, cm, cp.flipH, cp.flipV, c1, c2, true, full)
+}
+
+func (r *SoftRenderer) gradientArea2D(area image.Rectangle, ge gradEval, c1, c2 color.NRGBA) {
+	area = area.Intersect(r.clip.rect)
+	if area.Empty() {
+		return
+	}
+	cr := r.clip.rect
+	cmask := r.clipMaskFor(area)
+	cstride := cr.Dx()
+	ga := r.galpha()
+	for y := area.Min.Y; y < area.Max.Y; y++ {
+		py := float32(y) + 0.5
+		i := y*r.fb.Stride + area.Min.X*4
+		ci := 0
+		if cmask != nil {
+			ci = (y-cr.Min.Y)*cstride + (area.Min.X - cr.Min.X)
+		}
+		for x := area.Min.X; x < area.Max.X; x++ {
+			t := ge.evalT(float32(x)+0.5, py)
+			A := lerp8(c1.A, c2.A, t)
+			cov := uint32(255)
+			if cmask != nil {
+				cov = uint32(cmask[ci])
+				ci++
+			}
+			if effA := A * cov / 255 * ga / 255; effA > 0 {
+				R := lerp8(c1.R, c2.R, t)
+				G := lerp8(c1.G, c2.G, t)
+				B := lerp8(c1.B, c2.B, t)
+				s0, s1, s2 := orderPremul(R, G, B, effA)
+				blendPixel(r.fb.Pix[i:i+4:i+4], s0, s1, s2, effA)
+			}
+			i += 4
+		}
+	}
+}
+
+func (r *SoftRenderer) gradientCorner2D(cp *cornerPlace, ge gradEval, cm *cornerMask, c1, c2 color.NRGBA) {
+	if cm == nil {
+		return
+	}
+	box := cp.rect
+	area := box.Intersect(r.clip.rect)
+	if area.Empty() {
+		return
+	}
+	dim := cm.dim
+	cmask := r.clipMaskFor(area)
+	cr := r.clip.rect
+	cstride := cr.Dx()
+	ga := r.galpha()
+	bx := box.Min.X
+
+	for y := area.Min.Y; y < area.Max.Y; y++ {
+		j := y - box.Min.Y
+		if cp.flipV {
+			j = dim - 1 - j
+		}
+		nzLo, nzHi := int(cm.nzLo[j]), int(cm.nzHi[j])
+		if nzHi <= nzLo {
+			continue
+		}
+		dLo, dHi := mapSpan(bx, dim, nzLo, nzHi, cp.flipH)
+		if dLo < area.Min.X {
+			dLo = area.Min.X
+		}
+		if dHi > area.Max.X {
+			dHi = area.Max.X
+		}
+		if dLo >= dHi {
+			continue
+		}
+		row := cm.pix[j*dim:]
+		py := float32(y) + 0.5
+		ii, step := canonIndex(bx, dim, dLo, cp.flipH)
+		ci := 0
+		if cmask != nil {
+			ci = (y-cr.Min.Y)*cstride + (dLo - cr.Min.X)
+		}
+		i := y*r.fb.Stride + dLo*4
+		for x := dLo; x < dHi; x++ {
+			cov := uint32(row[ii])
+			if cmask != nil {
+				cov = cov * uint32(cmask[ci]) / 255
+				ci++
+			}
+			if cov > 0 {
+				t := ge.evalT(float32(x)+0.5, py)
+				A := lerp8(c1.A, c2.A, t)
+				if effA := A * cov / 255 * ga / 255; effA > 0 {
+					R := lerp8(c1.R, c2.R, t)
+					G := lerp8(c1.G, c2.G, t)
+					B := lerp8(c1.B, c2.B, t)
+					s0, s1, s2 := orderPremul(R, G, B, effA)
+					blendPixel(r.fb.Pix[i:i+4:i+4], s0, s1, s2, effA)
+				}
+			}
+			ii += step
+			i += 4
+		}
+	}
 }
 
 // drawCorner blends a corner coverage mask, tinted by a solid color (gradient

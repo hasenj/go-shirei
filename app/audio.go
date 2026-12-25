@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"sync/atomic"
 	"time"
@@ -114,26 +115,117 @@ func audioNoteFill() {
 	audioLastFill.Store(time.Now().UnixNano())
 }
 
+// errAudioUnavailable reports that no usable output path currently exists
+// (for example while the host is asleep, in macOS DarkWake, or has no
+// connected output endpoint). Backends return or wrap it from their restart
+// hook so the watchdog retries quietly until an output path returns.
+var errAudioUnavailable = errors.New("audio output unavailable")
+
+// audioWakeCh nudges audioWatchdog to attempt revival immediately when a
+// backend receives an OS wake notification.
+var audioWakeCh = make(chan struct{}, 1)
+
+func signalAudioWake() {
+	select {
+	case audioWakeCh <- struct{}{}:
+	default:
+	}
+}
+
+type audioWatchdogConfig struct {
+	checkEvery       time.Duration
+	deadAfter        time.Duration
+	maxBackoff       time.Duration
+	logAfterFailures int
+	restart          func() error
+	wake             <-chan struct{}
+	stop             <-chan struct{}
+	logOut           io.Writer
+}
+
 // audioWatchdog revives audio when the platform stream silently dies. When
-// nothing has pulled samples for a while, restart rebuilds the stream from
-// scratch; a failed rebuild (e.g. mid-wake, device not back yet) simply
-// retries on the next tick. Started by backends that need it (darwin,
-// windows) after a successful audioStart.
+// nothing has pulled samples for deadAfter, restart rebuilds the stream from
+// scratch. Expected unavailability (sleep, DarkWake, no output device) retries
+// quietly; persistent unexpected errors are logged once per distinct message
+// per stall episode with bounded backoff. Started by backends that need it
+// after a successful audioStart.
 func audioWatchdog(restart func() error) {
-	const checkEvery = 1 * time.Second
-	const deadAfter = 2500 * time.Millisecond
+	runAudioWatchdog(audioWatchdogConfig{
+		checkEvery:       1 * time.Second,
+		deadAfter:        2500 * time.Millisecond,
+		maxBackoff:       15 * time.Second,
+		logAfterFailures: 2,
+		restart:          restart,
+		wake:             audioWakeCh,
+		logOut:           os.Stderr,
+	})
+}
+
+func runAudioWatchdog(cfg audioWatchdogConfig) {
+	ticker := time.NewTicker(cfg.checkEvery)
+	defer ticker.Stop()
+
+	logThreshold := max(1, cfg.logAfterFailures)
+	var (
+		lastAttempt   time.Time
+		retryDelay    = cfg.deadAfter
+		errStreak     int
+		lastLoggedErr string
+	)
+
 	for {
-		time.Sleep(checkEvery)
-		last := time.Unix(0, audioLastFill.Load())
-		if time.Since(last) < deadAfter {
+		woke := false
+		select {
+		case <-cfg.stop:
+			return
+		case <-cfg.wake:
+			woke = true
+		case <-ticker.C:
+		}
+
+		now := time.Now()
+		lastFillNs := audioLastFill.Load()
+		if !lastAttempt.IsZero() && lastFillNs > lastAttempt.UnixNano() {
+			lastAttempt = time.Time{}
+			retryDelay = cfg.deadAfter
+			errStreak = 0
+			lastLoggedErr = ""
+		}
+
+		stalled := lastFillNs <= 0 || now.Sub(time.Unix(0, lastFillNs)) >= cfg.deadAfter
+		if !stalled {
+			lastAttempt = time.Time{}
+			retryDelay = cfg.deadAfter
+			errStreak = 0
+			lastLoggedErr = ""
 			continue
 		}
-		err := restart()
-		// stamp regardless of outcome so failures retry at deadAfter pace
-		// instead of every tick
-		audioNoteFill()
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "audio: restart after stall failed: %v\n", err)
+
+		if !woke && !lastAttempt.IsZero() && now.Sub(lastAttempt) < retryDelay {
+			continue
+		}
+
+		err := cfg.restart()
+		lastAttempt = time.Now()
+		if err == nil {
+			retryDelay = cfg.deadAfter
+			errStreak = 0
+			continue
+		}
+		if errors.Is(err, errAudioUnavailable) {
+			retryDelay = cfg.checkEvery
+			errStreak = 0
+			continue
+		}
+
+		shift := min(errStreak, 4)
+		retryDelay = min(cfg.deadAfter<<shift, cfg.maxBackoff)
+		errStreak++
+		if cfg.logOut != nil && errStreak >= logThreshold {
+			if msg := err.Error(); msg != lastLoggedErr {
+				fmt.Fprintf(cfg.logOut, "audio: restart after stall failed: %s\n", msg)
+				lastLoggedErr = msg
+			}
 		}
 	}
 }

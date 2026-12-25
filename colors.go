@@ -95,7 +95,7 @@ func ContrastingTextColor(bg Vec4) Vec4 {
 	contrastWithWhite := 1.05 / (luminance + 0.05)
 	contrastWithBlack := (luminance + 0.05) / 0.05
 
-	const bias = 0.12
+	const bias = 0.45
 	if contrastWithWhite >= contrastWithBlack*bias {
 		return Vec4{0, 0, 100, 1}
 	}

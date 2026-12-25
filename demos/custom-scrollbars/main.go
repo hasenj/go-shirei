@@ -110,7 +110,7 @@ func classicThumb(size Vec2) {
 		BorderWidth(1),
 		Center,
 	), func() {
-		Icon(TypArrowUnsorted, FontSize(12), TextColor(0, 0, 100, 0.6))
+		Icon(IcoChevronsUpDown, FontSize(12), TextColor(0, 0, 100, 0.6))
 	})
 }
 

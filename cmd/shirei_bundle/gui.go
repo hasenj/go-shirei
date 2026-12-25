@@ -455,11 +455,11 @@ func appListCard(i int, a App) {
 				})
 
 				Container(Attrs(Row, CrossAlign(AlignStart), Gap(20), Wrap), func() {
-					mainPlatformChip(a, platformIOS, TypVendorApple, "iOS", a.IOS != nil)
-					mainPlatformChip(a, platformAndroid, TypVendorAndroid, "Android", a.Android != nil)
-					mainPlatformChip(a, platformMacOS, TypDeviceDesktop, "macOS", a.MacOS != nil)
-					mainPlatformChip(a, platformLinux, TypDeviceLaptop, "Linux", a.Linux != nil)
-					mainPlatformChip(a, platformWindows, TypVendorMicrosoft, "Windows", a.Windows != nil)
+					mainPlatformChip(a, platformIOS, IcoApple, "iOS", a.IOS != nil)
+					mainPlatformChip(a, platformAndroid, IcoSmartphone, "Android", a.Android != nil)
+					mainPlatformChip(a, platformMacOS, IcoMonitor, "macOS", a.MacOS != nil)
+					mainPlatformChip(a, platformLinux, IcoLaptop, "Linux", a.Linux != nil)
+					mainPlatformChip(a, platformWindows, IcoAppWindow, "Windows", a.Windows != nil)
 				})
 			})
 		})
@@ -762,9 +762,9 @@ func basicFormBody(pkgs []MainPkg, pkgsReady bool, pkgsErr error) {
 			Container(Attrs(Row, CrossMid, Gap(8)), func() {
 				switch {
 				case pkgsErr != nil && len(pkgs) == 0:
-					ButtonExt(current, ButtonAttrs{Icon: TypArrowSortedDown, Disabled: true}, DefaultButtonLook())
+					ButtonExt(current, ButtonAttrs{Icon: IcoChevronDown, Disabled: true}, DefaultButtonLook())
 				case !pkgsReady && len(pkgs) == 0:
-					ButtonExt("Scanning…", ButtonAttrs{Icon: TypArrowSortedDown, Disabled: true}, DefaultButtonLook())
+					ButtonExt("Scanning…", ButtonAttrs{Icon: IcoChevronDown, Disabled: true}, DefaultButtonLook())
 				default:
 					MenuButton(MenuIcon, current, func() {
 						_ = MenuFilterQuery()
@@ -799,7 +799,7 @@ func basicFormBody(pkgs []MainPkg, pkgsReady bool, pkgsErr error) {
 						}
 					})
 				}
-				if ButtonExt("", ButtonAttrs{Icon: SymRefresh}, DefaultButtonLook()) {
+				if ButtonExt("", ButtonAttrs{Icon: IcoRefreshCw}, DefaultButtonLook()) {
 					invalidatePackages()
 					ensurePackages(wd)
 				}
@@ -1566,7 +1566,7 @@ func viewApp() {
 						}
 					}
 				})
-				if CtrlButton(SymRefresh, "", true) {
+				if CtrlButton(IcoRefreshCw, "", true) {
 					rescanADBDevices()
 				}
 			}
@@ -1673,15 +1673,15 @@ func appPlatformRow(a App, platform, version string) {
 	var enabled bool
 	switch platform {
 	case platformIOS:
-		icon, name, enabled = TypVendorApple, "iOS", a.IOS != nil
+		icon, name, enabled = IcoApple, "iOS", a.IOS != nil
 	case platformAndroid:
-		icon, name, enabled = TypVendorAndroid, "Android", a.Android != nil
+		icon, name, enabled = IcoSmartphone, "Android", a.Android != nil
 	case platformMacOS:
-		icon, name, enabled = TypDeviceDesktop, "macOS", a.MacOS != nil
+		icon, name, enabled = IcoMonitor, "macOS", a.MacOS != nil
 	case platformLinux:
-		icon, name, enabled = TypDeviceLaptop, "Linux", a.Linux != nil
+		icon, name, enabled = IcoLaptop, "Linux", a.Linux != nil
 	case platformWindows:
-		icon, name, enabled = TypVendorMicrosoft, "Windows", a.Windows != nil
+		icon, name, enabled = IcoAppWindow, "Windows", a.Windows != nil
 	default:
 		return
 	}
@@ -1765,12 +1765,12 @@ func appPlatformRow(a App, platform, version string) {
 					if has {
 						folder = artifactFolderFor(snap.Entry)
 					}
-					if CtrlButton(SymFolder, "Folder", folder != "" && !thisBusy) {
+					if CtrlButton(IcoFolder, "Folder", folder != "" && !thisBusy) {
 						if err := revealInFileManager(folder); err != nil {
 							installMsg = "reveal: " + err.Error()
 						}
 					}
-					if CtrlButton(SymEdit, "Edit", !thisBusy) {
+					if CtrlButton(IcoSquarePen, "Edit", !thisBusy) {
 						startPlatformEdit(historyIndex, platform)
 					}
 					if platform == platformMacOS && has && exists && mutable {
@@ -1781,12 +1781,12 @@ func appPlatformRow(a App, platform, version string) {
 						}
 						canNotary := zipPath != "" && snap.PathOK[zipPath] && profile != "" &&
 							!snap.Entry.Notarized && !thisBusy
-						if CtrlButton(TypCloudStorage, "Notarize", canNotary) {
+						if CtrlButton(IcoCloudUpload, "Notarize", canNotary) {
 							startMacOSNotarize(historyIndex, snap.Entry)
 						}
 					}
 					if platform == platformAndroid && has && exists {
-						if CtrlButton(SymPlay, "Install", !installBusy && installSerial != "" && !thisBusy) {
+						if CtrlButton(IcoPlay, "Install", !installBusy && installSerial != "" && !thisBusy) {
 							startInstallAPK(a, snap.Entry)
 						}
 					}
@@ -1839,7 +1839,7 @@ func appPlatformRow(a App, platform, version string) {
 							}
 							Label(name, FontSize(12), col)
 							Filler(1)
-							if CtrlButton(SymFolder, "Reveal", ok && !thisBusy) {
+							if CtrlButton(IcoFolder, "Reveal", ok && !thisBusy) {
 								if err := revealInFileManager(p); err != nil {
 									installMsg = "reveal: " + err.Error()
 								}
@@ -2109,13 +2109,13 @@ func platformVersionCard(a App, platform, version string) {
 	var name string
 	switch platform {
 	case platformIOS:
-		icon, name = TypVendorApple, "iOS"
+		icon, name = IcoApple, "iOS"
 	case platformAndroid:
-		icon, name = TypVendorAndroid, "Android"
+		icon, name = IcoSmartphone, "Android"
 	case platformMacOS:
-		icon, name = TypDeviceDesktop, "macOS"
+		icon, name = IcoMonitor, "macOS"
 	default:
-		icon, name = TypDeviceDesktop, platform
+		icon, name = IcoMonitor, platform
 	}
 
 	lastVer, lastBuild, nextBuild := snap.LastVer, snap.LastBuild, snap.NextBuild

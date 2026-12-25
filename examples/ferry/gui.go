@@ -26,16 +26,12 @@ const (
 	colTimeW    = 118
 )
 
-// ensureIconFonts registers shirei's bundled icon fonts. Windowed
-// backends register Typicons at SetupWindow, but headless renders (--png,
-// snapshot tests) skip the backend entirely — and nobody registers
-// Microns (flagged upstream 2026-07-04).
+// ensureIconFonts ensures the bundled Lucide icon font is registered.
 var iconFontsOnce sync.Once
 
 func ensureIconFonts() {
 	iconFontsOnce.Do(func() {
-		UseTypiconsFont()
-		UseMicronFont()
+		UseLucideFont()
 	})
 }
 
@@ -171,7 +167,7 @@ func ServerTab(s *Session) (closeClicked bool) {
 			if PressAction() {
 				closeClicked = true
 			}
-			Icon(TypTimes, FontSize(11))
+			Icon(IcoX, FontSize(11))
 		})
 	})
 	return closeClicked
@@ -293,7 +289,7 @@ func DeleteBinPanel(p *Pane) {
 		Bg:   Vec4{5, 35, CurrentColorScheme.Surfaces.Panel.Background[2], 1}, Sep: CurrentColorScheme.List.Error,
 		Hover: CurrentColorScheme.List.Hovered.Background, Fg: CurrentColorScheme.List.Error,
 		Title: func() {
-			Icon(TypTrash, FontSize(13), TextColorVec(CurrentColorScheme.List.Error))
+			Icon(IcoTrash2, FontSize(13), TextColorVec(CurrentColorScheme.List.Error))
 			Label(fmt.Sprintf("%d staged for deletion", n), FontSize(11), FontWeight(WeightBold), TextColorVec(CurrentColorScheme.List.Error))
 			Label("— nothing has been deleted yet", FontSize(10), FontStyle(StyleItalic), TextColorVec(CurrentColorScheme.List.Error))
 		},
@@ -459,7 +455,7 @@ func NewFolderModal(req *NewFolderState) {
 			}
 			if req.Busy {
 				Label("creating…", FontSize(11))
-			} else if Button(TypFolderAdd, "Create") {
+			} else if Button(IcoFolderPlus, "Create") {
 				createNewFolder(req)
 			}
 		})
@@ -838,7 +834,7 @@ func SortHeaderCell(p *Pane, col sortColumn, label string, width f32) {
 
 func PaneHeader(p *Pane) {
 	Container(Attrs(Row, CrossMid, Expand, FixHeight(32), Pad2(0, 10), Gap(8), UseSurface(SurfaceCanvas)), func() {
-		if Button(TypArrowUpThick, "") {
+		if Button(IcoArrowUp, "") {
 			appData.activePane = p
 			p.goUp()
 		}
@@ -859,7 +855,7 @@ func PaneHeader(p *Pane) {
 		})
 
 		if p.FS.Mkdir != nil {
-			if Button(TypFolderAdd, "") {
+			if Button(IcoFolderPlus, "") {
 				appData.newFolder = &NewFolderState{Pane: p}
 			}
 		}
@@ -881,7 +877,7 @@ func PaneHeader(p *Pane) {
 			// "Delete": exactly one button in the app says that, the red
 			// one that means it (Finder's Move to Trash / Empty Trash
 			// split).
-			if p == rpane && Button(TypTrash, "Move"+countTxt+" to bin") {
+			if p == rpane && Button(IcoTrash2, "Move"+countTxt+" to bin") {
 				stageDelete(p)
 			}
 		}

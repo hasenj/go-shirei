@@ -110,6 +110,14 @@ type SegmentedControlAttrs struct {
 	// MinCellWidth is the minimum width of each segment (design units, then
 	// × ComfortScale). DefaultSegmentedControlAttrs uses 56.
 	MinCellWidth f32
+
+	// Disabled disables the entire segmented control and every cell inside it.
+	Disabled bool
+}
+
+// SegmentedCellAttrs configures SegmentedCellExt.
+type SegmentedCellAttrs struct {
+	Disabled bool
 }
 
 const segmentBorderWidth = 1
@@ -117,10 +125,11 @@ const segmentBorderWidth = 1
 // DefaultSegmentedControlAttrs returns the stock chrome layout (design units
 // before ComfortScale). Copy and tweak for SegmentedControlExt.
 func DefaultSegmentedControlAttrs() SegmentedControlAttrs {
+	w := activeWidgetLook()
 	return SegmentedControlAttrs{
-		CellPadH:     12,
-		FrameCorners: 6,
-		MinCellWidth: 56,
+		CellPadH:     12 * w.PadScale,
+		FrameCorners: w.SegmentedCorners,
+		MinCellWidth: 56 * w.PadScale,
 	}
 }
 
@@ -154,10 +163,11 @@ func SegmentedControlExt[T comparable](target *T, attrs SegmentedControlAttrs, b
 // SegmentedControlStyled supplies literal tray, cell, label, and focus colors.
 // SelectionPaint.Indicator colors each label. Accent is ignored.
 func SegmentedControlStyled[T comparable](target *T, attrs SegmentedControlAttrs, style SelectionStyle, focusRing Vec4, body func()) bool {
-	inset := comfort(1)
+	ps := activeWidgetLook().PadScale
+	inset := comfort(2 * ps)
 	labelSize := comfort(ButtonDefaultSize)
-	// The tray and cell padding together match a default button's padding.
-	padV := (labelSize - 2*inset) / 2
+	// The tray and cell padding together match a default button's height.
+	padV := max(0, (labelSize*ps-2*inset)/2)
 	minW := comfort(attrs.MinCellWidth)
 	padH := comfort(attrs.CellPadH)
 	frameR := comfort(attrs.FrameCorners)
@@ -178,6 +188,7 @@ func SegmentedControlStyled[T comparable](target *T, attrs SegmentedControlAttrs
 		endR:      endR,
 		labelSize: labelSize,
 		expand:    attrs.Expand,
+		disabled:  attrs.Disabled,
 	}
 	prev := currentSegmented
 	currentSegmented = run
@@ -193,53 +204,17 @@ func SegmentedControlStyled[T comparable](target *T, attrs SegmentedControlAttrs
 
 	Container(frame, func() {
 		NextAccessRole("radiogroup")
+		NextAccessDisabled(attrs.Disabled)
 		AssignAccess()
 
-		type hook struct {
-			ids    []ContainerId
-			values []T
-		}
-		hids := Use[hook]("seg-ids")
-		n := len(hids.ids)
-		if n > 0 && len(hids.values) == n {
-			idx := -1
-			for i, id := range hids.ids {
-				if IdHasFocus(id) {
-					idx = i
-					break
-				}
-			}
-			if idx >= 0 {
-				delta := 0
-				switch GetFrameInput().Key {
-				case KeyLeft, KeyUp:
-					delta = -1
-				case KeyRight, KeyDown:
-					delta = 1
-				}
-				if delta != 0 {
-					next := idx + delta
-					if next < 0 {
-						next = n - 1
-					} else if next >= n {
-						next = 0
-					}
-					if next != idx {
-						*target = hids.values[next]
-						FocusImmediateOn(hids.ids[next])
-						changed = true
-						GetFrameInput().Key = KeyCodeNone
-						RequestNextFrame()
-					}
-					ShowFocusIndicator()
-				}
-			}
+		items := Use[[]groupNavItem[T]]("seg-items")
+		if !attrs.Disabled && handleGroupArrowNav(*items, target) {
+			changed = true
 		}
 		if body != nil {
 			body()
 		}
-		hids.ids = append(hids.ids[:0], run.nextIDs...)
-		hids.values = append(hids.values[:0], run.nextVals...)
+		*items = append((*items)[:0], run.nextItems...)
 	})
 	return changed
 }
@@ -253,27 +228,33 @@ type segmentedRun[T comparable] struct {
 	focusRing                         Vec4
 	padV, minW, padH, endR, labelSize f32
 	expand                            bool
-	nextIDs                           []ContainerId
-	nextVals                          []T
+	disabled                          bool
+	nextItems                         []groupNavItem[T]
 }
 
 // SegmentedCell paints one segment inside the current SegmentedControl body.
 // Its selected face sits inside the shared tray.
 func SegmentedCell[T comparable](label string, value T) {
+	SegmentedCellExt(label, value, SegmentedCellAttrs{})
+}
+
+// SegmentedCellExt paints one segment inside the current SegmentedControl body
+// with per-cell attributes such as Disabled.
+func SegmentedCellExt[T comparable](label string, value T, attrs SegmentedCellAttrs) {
 	run, ok := currentSegmented.(*segmentedRun[T])
 	if !ok || run == nil || run.target == nil {
 		panic("widgets: SegmentedCell must be called from SegmentedControl")
 	}
-	ch, id := segmentOption(run.style, run.focusRing, run.target, value, label, run.endR, run.padV, run.minW, run.padH, run.labelSize, run.expand)
+	disabled := run.disabled || attrs.Disabled
+	ch, id := segmentOption(run.style, run.focusRing, run.target, value, label, run.endR, run.padV, run.minW, run.padH, run.labelSize, run.expand, disabled)
 	if ch {
 		*run.changed = true
 	}
-	run.nextIDs = append(run.nextIDs, id)
-	run.nextVals = append(run.nextVals, value)
+	run.nextItems = append(run.nextItems, groupNavItem[T]{id: id, value: value, disabled: disabled})
 }
 
 // segmentOption paints one inset face and reports selection and identity.
-func segmentOption[T comparable](style SelectionStyle, focusRing Vec4, target *T, value T, label string, radius, padV, minW, padH, labelSize f32, expand bool) (bool, ContainerId) {
+func segmentOption[T comparable](style SelectionStyle, focusRing Vec4, target *T, value T, label string, radius, padV, minW, padH, labelSize f32, expand, disabled bool) (bool, ContainerId) {
 	changed := false
 	var id ContainerId
 	cell := Attrs(NoClip, MinWidth(minW), CrossAlign(AlignMiddle), Pad2(padV, padH), Corners(radius))
@@ -282,41 +263,40 @@ func segmentOption[T comparable](style SelectionStyle, focusRing Vec4, target *T
 	}
 	ContainerWithKey(value, cell, func() {
 		id = CurrentId()
-		st := ProcessSegmentEvents(target, value, false)
+		st := ProcessSegmentEvents(target, value, disabled)
 		NextAccessRole("radio")
 		NextAccessChecked(st.Selected)
+		NextAccessDisabled(disabled)
 		AssignAccess()
 		changed = st.BecameSelected
 
 		stateStyle := style.Unselected
-		weight := WeightNormal
+		weight := WeightMedium
 		if st.Selected {
 			stateStyle = style.Selected
-			weight = WeightBold
+			weight = WeightSemibold
 		}
-		paint := stateStyle.Normal
-		if st.Active {
-			paint = stateStyle.Pressed
-		} else if st.Hovered {
-			paint = stateStyle.Hovered
-		}
+		paint, fallbackTrans := resolveSelectionPaint(stateStyle, st.Disabled, st.Active, st.Hovered)
 		ModAttrs(BackgroundVec(paint.Background), GradVec(paint.Gradient), func(a *AttrSet) {
 			a.Shadow = paint.Shadow
 			a.Shadow.Blur = comfort(a.Shadow.Blur)
 			a.Shadow.Offset = Vec2{comfort(a.Shadow.Offset[0]), comfort(a.Shadow.Offset[1])}
 		})
+		if fallbackTrans {
+			ModAttrs(Trans(0.55))
+		}
 
 		if st.Selected {
 			ModAttrs(BorderWidth(1), BorderColorVec(paint.Border))
 		}
-		if st.FocusVisible {
+		if st.FocusVisible && !st.Disabled {
 			ModAttrs(BorderWidth(0))
 		}
 
 		Filler(1)
 		Label(label, FontSize(labelSize), TextColorVec(paint.Indicator), FontWeight(weight))
 		Filler(1)
-		if st.FocusVisible {
+		if st.FocusVisible && !st.Disabled {
 			widgetFocusBorder(GetResolvedSize(), radius, focusRing)
 		}
 	})

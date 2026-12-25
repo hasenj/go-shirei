@@ -80,7 +80,7 @@ func FileEditor() {
 	Container(Attrs(Row, Expand, CrossMid, Pad2(8, 12), Gap(10), UseSurface(SurfaceToolbar)), func() {
 		Container(Attrs(Grow(1), Expand, Extrinsic, Clip), func() { Label(f.Path, FontSize(12)) })
 		NextAccessName("save_file")
-		if CtrlButton(SymPass, "Save", f.Modified()) {
+		if CtrlButton(IcoCircleCheck, "Save", f.Modified()) {
 			saveEditorFile(f)
 		}
 		NextAccessName("save_copy")

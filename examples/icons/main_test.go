@@ -34,7 +34,7 @@ func TestSnapshotGallery(t *testing.T) {
 func TestSnapshotFilteredSelected(t *testing.T) {
 	resetState()
 	filter = "arrow"
-	selected = iconNamed(t, "TypArrowUpThick")
+	selected = iconNamed(t, "IcoArrowUp")
 	copied = selected
 	themetest.Snapshot(t, "gallery_filtered", 1080, 720, RootView)
 	resetState()

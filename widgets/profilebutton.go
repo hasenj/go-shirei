@@ -89,7 +89,10 @@ func ProfileButtonStyled(scheme ColorScheme, prefix ...string) {
 			PressAction()
 		}
 		if IsActive() {
+			ModAttrs(Cursor(CursorGrabbing))
 			profilePanel.position = Vec2Add(profilePanel.position, GetFrameInput().Motion)
+		} else if IsHoveredDirectly() {
+			ModAttrs(Cursor(CursorGrab))
 		}
 		var sz = GetResolvedSize()
 		var br = Vec2Add(profilePanel.position, sz)

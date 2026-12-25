@@ -67,6 +67,12 @@ type identNode struct {
 
 	visitFrame int64 // frame this node itself was last claimed
 
+	// frameContainer caches the live *_Container built for this node during
+	// frameContainerNum == ui.FrameNumber, allowing SetScrollOffsetOf to update
+	// an already-built sibling container before resolveLayout runs.
+	frameContainer    *_Container
+	frameContainerNum int64
+
 	// stage 2: the container's render data lives on its node. rdFrame
 	// stamps which frame wrote it — see prevRenderData for how that
 	// reproduces the old map's drop-if-unrendered semantics.
@@ -149,7 +155,7 @@ var nextIdentSerial uint64
 
 func newNode(parent *identNode, typ uintptr, key any) *identNode {
 	nextIdentSerial++
-	return &identNode{parent: parent, typ: typ, key: key, serial: nextIdentSerial, rdFrame: -1, layoutSizeFrame: -1}
+	return &identNode{parent: parent, typ: typ, key: key, serial: nextIdentSerial, rdFrame: -1, layoutSizeFrame: -1, frameContainerNum: -1}
 }
 
 // identDupCount counts explicit ids claimed more than once under the same
@@ -408,5 +414,6 @@ func (n *identNode) sweepChildren(staleFrame int64) {
 }
 
 func isRetentionExempt(n *identNode) bool {
-	return n == ui.focused || n == ui.active || n == ui.nextFocused
+	return n == ui.focused || n == ui.nextFocused ||
+		n == ui.active[0] || n == ui.active[1] || n == ui.active[2]
 }

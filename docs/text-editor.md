@@ -37,8 +37,12 @@ Do not copy a populated document or call `SetText` on every frame.
 | `SetSelection(anchor, caret)` | Clamp positions and request caret reveal |
 | `SelectedText()` | Export the selected bytes |
 | `ReplaceSelection(text)` | Apply one undoable replacement |
+| `FindAll(query, opts)` | Return all non-overlapping `TextMatch` byte ranges (`CaseSensitive`, `WholeWord`, `Regex`) |
+| `ReplaceRange(start, end, text)` | Replace a byte range as one undoable step (clamped to UTF-8 boundaries) |
+| `ReplaceAll(query, repl, opts)` | Replace all matches as a single undoable step (expands `$1`/`${name}`/`$$` in regex mode) |
 | `Undo()` / `Redo()` | Traverse edit groups, restoring their selection |
 | `Modified()` / `MarkSaved()` | Compare or set the saved undo state |
+| `Version()` | Strictly monotonic counter incremented on every content mutation |
 | `Text()` / `WriteTo(writer)` | Export the whole document explicitly |
 
 `LinePos.Rune` counts Unicode code points, not bytes or displayed columns.
@@ -58,6 +62,7 @@ widget to focus an explicitly opened document.
 state := widgets.TextEditorExt(&document, widgets.TextEditorAttrs{
     TextStyle: shirei.TextStyle(shirei.Fonts(shirei.Monospace...), shirei.FontSize(13)),
     LineNumbers: true,
+    Wrap: false,
     ReadOnly: false,
     NoAutoFocus: true,
 })
@@ -65,13 +70,29 @@ state := widgets.TextEditorExt(&document, widgets.TextEditorAttrs{
 
 `TextEditor` supplies line numbers and monospace fonts. In `TextEditorExt`,
 the zero text style inherits the current style with monospace fonts; other
-flags are independent. Read-only views retain navigation, selection, and copy.
+flags are independent. Set `Wrap: true` to soft-wrap logical lines to the
+viewport text width (suppressing horizontal scrolling; line numbers and
+`GutterView` align to the first visual row of each logical line while
+continuation rows stay blank; Up/Down/Home/End operate on visual lines).
+Read-only views retain navigation, selection, Find, and copy.
 `ReadOnly` can change each frame without replacing the document or its undo
-history. It blocks typing, paste, cut, deletion, undo/redo and IME commits through
-that view. Document methods remain available to the application; read-only is
-an interaction policy, not a document lock.
+history. It blocks typing, paste, cut, deletion, Replace, undo/redo and IME
+commits through that view. Document methods remain available to the application;
+read-only is an interaction policy, not a document lock.
 `TextEditorStyled` accepts the existing `TextInputStyle` and `ScrollBarStyle`
-types for explicit colors, including transparent values.
+types for explicit colors, including transparent values, and never reads
+`CurrentColorScheme`.
+
+## Built-in Find and Replace
+
+Built-in Find & Replace is enabled by default (`Cmd/Ctrl+F` opens Find,
+`Cmd/Ctrl+H` or `Cmd/Ctrl+Alt+F` opens Find & Replace when writable, `Enter` /
+`Shift+Enter` or `F3` / `Cmd/Ctrl+G` step through matches, `Escape` closes the
+bar and returns focus to the editor). Set `DisableFind: true` to opt out. Pass
+a caller-owned `&TextEditorFindState` via `TextEditorAttrs.Find` to inspect or
+control Find state from menus/toolbars, or call `TextEditorOpenFind(&document, replace)`
+to open and focus the bar programmatically. In `ReadOnly` mode, Replace
+controls and actions are hidden.
 
 The returned `TextEditorState` reports focus, edits during this build, scroll,
 visible line indexes, and the caret's screen rectangle. The document remains
@@ -124,11 +145,10 @@ not allocate a string per line. Replacements retain changed payloads for at
 most 100 undo groups; small neighboring pieces coalesce. Index updates are
 linear in line/piece count. Whole-document export is a deliberate operation.
 
-Rendering shapes visible lines and navigation targets. Logical lines do not
-soft-wrap; a very long individual line still requires whole-line shaping.
-The editor provides plain text, one selection, and logical bidi movement.
-Syntax highlighting, soft wrapping, multi-cursor editing, and language tools
-are outside this API.
+Rendering shapes visible lines and navigation targets. With `Wrap: true`,
+per-line visual row counts are cached lazily and updated incrementally across
+edits. The editor provides plain text, one selection, and logical bidi movement.
+Syntax highlighting, multi-cursor editing, and language tools are outside this API.
 
 The optional [`editorfile`](../editorfile) package supplies file operations for
 applications using `TextDocument`. The [standalone demo](../demos/text-editor)

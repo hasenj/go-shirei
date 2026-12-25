@@ -192,15 +192,15 @@ func RootView() {
 func toolbar() {
 	Container(Attrs(Row, CrossMid, Gap(8), Pad2(6, docHPad), Expand, UseSurface(SurfaceToolbar)), func() {
 		NextAccessLabel("Back")
-		if CtrlButton(SymArrowLeft, "", canGoBack()) {
+		if CtrlButton(IcoArrowLeft, "", canGoBack()) {
 			goBack()
 		}
 		NextAccessLabel("Forward")
-		if CtrlButton(SymArrowRight, "", canGoForward()) {
+		if CtrlButton(IcoArrowRight, "", canGoForward()) {
 			goForward()
 		}
 		NextAccessLabel("Reload")
-		if CtrlButton(SymRefresh, "", openPath != "") {
+		if CtrlButton(IcoRefreshCw, "", openPath != "") {
 			forceRead = true
 		}
 		if openPath != "" {
@@ -500,7 +500,7 @@ func hasURLScheme(target string) bool {
 
 // linkTargetAt returns the link target for a rune index inside display text.
 // Indices on trailing whitespace after a link do not match (To is exclusive).
-func linkTargetAt(links []LinkSpan, runeIdx int) (string, bool) {
+func linkTargetAt(links []docLinkSpan, runeIdx int) (string, bool) {
 	if runeIdx < 0 {
 		return "", false
 	}

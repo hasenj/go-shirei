@@ -128,12 +128,13 @@ var (
 	clearAccessoryMods bool
 
 	// ---- raw touch table (UITouch* → slot) ----
-	touchOSKey    [shirei.MaxTouches]uintptr // 0 = free
-	nextTouchId   uint32                     // never 0
-	pendingBegan  [shirei.MaxTouches]uint32
-	pendingBeganN int
-	pendingEnded  [shirei.MaxTouches]uint32
-	pendingEndedN int
+	touchOSKey       [shirei.MaxTouches]uintptr // 0 = free
+	nextTouchId      uint32                     // never 0
+	pendingBegan     [shirei.MaxTouches]uint32
+	pendingBeganN    int
+	pendingEnded     [shirei.MaxTouches]uint32
+	pendingEndedInfo [shirei.MaxTouches]shirei.TouchInfo
+	pendingEndedN    int
 
 	// ---- single-finger mouse synthesizer (alongside raw Touches) ----
 	touchState  int
@@ -285,16 +286,18 @@ func flushPendingTouchEdges() {
 	if n > shirei.MaxTouches {
 		n = shirei.MaxTouches
 	}
-	shirei.GetFrameInput().TouchesBeganCount = n
-	copy(shirei.GetFrameInput().TouchesBegan[:n], pendingBegan[:n])
+	fi := shirei.GetFrameInput()
+	fi.TouchesBeganCount = n
+	copy(fi.TouchesBegan[:n], pendingBegan[:n])
 	pendingBeganN = 0
 
 	n = pendingEndedN
 	if n > shirei.MaxTouches {
 		n = shirei.MaxTouches
 	}
-	shirei.GetFrameInput().TouchesEndedCount = n
-	copy(shirei.GetFrameInput().TouchesEnded[:n], pendingEnded[:n])
+	fi.TouchesEndedCount = n
+	copy(fi.TouchesEnded[:n], pendingEnded[:n])
+	copy(fi.EndedTouches[:n], pendingEndedInfo[:n])
 	pendingEndedN = 0
 }
 
@@ -305,9 +308,10 @@ func noteTouchBegan(id uint32) {
 	}
 }
 
-func noteTouchEnded(id uint32) {
-	if pendingEndedN < shirei.MaxTouches {
-		pendingEnded[pendingEndedN] = id
+func noteTouchEnded(ended shirei.TouchInfo) {
+	if ended.Id != 0 && pendingEndedN < shirei.MaxTouches {
+		pendingEnded[pendingEndedN] = ended.Id
+		pendingEndedInfo[pendingEndedN] = ended
 		pendingEndedN++
 	}
 }
@@ -406,10 +410,12 @@ func flushFling() {
 	flingVel[0] *= decay
 	flingVel[1] *= decay
 
-	shirei.GetFrameInput().Scroll = shirei.Vec2Add(shirei.GetFrameInput().Scroll, shirei.Vec2{
+	fi := shirei.GetFrameInput()
+	fi.Scroll = shirei.Vec2Add(fi.Scroll, shirei.Vec2{
 		flingVel[0] * dt,
 		flingVel[1] * dt,
 	})
+	fi.ScrollPhase |= shirei.ScrollPhaseMomentum
 
 	if vecLen(flingVel) < FlingStopSpeed {
 		endFling()
@@ -509,6 +515,7 @@ func synthFromPrimary(pt shirei.Vec2, phase int) {
 			shirei.GetInputState().MousePoint = pt
 			if dist2(pt, touchOrigin) > TouchSlop*TouchSlop {
 				touchState = touchScroll
+				shirei.GetFrameInput().ScrollPhase |= shirei.ScrollPhaseBegan
 				// Fall through: sample velocity + emit scroll for this move
 				// (includes slop-crossing delta so the list does not jump).
 			} else {
@@ -524,8 +531,11 @@ func synthFromPrimary(pt shirei.Vec2, phase int) {
 			d := shirei.Vec2Sub(pt, touchLast)
 			// Content follows finger: finger down → negative Scroll.y.
 			// MousePoint stays frozen (scroll capture / hover for ScrollOnInput).
-			shirei.GetFrameInput().Scroll = shirei.Vec2Add(shirei.GetFrameInput().Scroll,
-				shirei.Vec2{-d[0], -d[1]})
+			delta := shirei.Vec2{-d[0], -d[1]}
+			fi := shirei.GetFrameInput()
+			fi.Scroll = shirei.Vec2Add(fi.Scroll, delta)
+			fi.ScrollDirect = shirei.Vec2Add(fi.ScrollDirect, delta)
+			fi.ScrollPhase |= shirei.ScrollPhaseChanged
 			shirei.GetInputState().MouseButton = 0
 			touchLast = pt
 			shirei.RequestNextFrame()
@@ -550,6 +560,7 @@ func synthFromPrimary(pt shirei.Vec2, phase int) {
 		case touchScroll:
 			synthOSKey = 0
 			shirei.GetInputState().MouseButton = 0
+			shirei.GetFrameInput().ScrollPhase |= shirei.ScrollPhaseEnded
 			if tryStartFling() {
 				// Coasting: do NOT park — ScrollOnInput needs IsHovered.
 				shirei.RequestNextFrame()
@@ -572,6 +583,9 @@ func synthFromPrimary(pt shirei.Vec2, phase int) {
 		}
 
 	case touchPhaseCancel:
+		if touchState == touchScroll {
+			shirei.GetFrameInput().ScrollPhase |= shirei.ScrollPhaseCancelled
+		}
 		clearSynth()
 		pendingPark = true
 		shirei.RequestNextFrame()
@@ -579,7 +593,7 @@ func synthFromPrimary(pt shirei.Vec2, phase int) {
 }
 
 //export shireiTouch
-func shireiTouch(x, y C.double, phase C.int, osKey C.uintptr_t) {
+func shireiTouch(x, y, ts C.double, phase C.int, osKey C.uintptr_t) {
 	// Always maintain InputState.Touches. Independently, the first finger that
 	// begins while the synthesizer is idle also drives mouse/scroll.
 	pt := shirei.Vec2{float32(x), float32(y)}
@@ -588,6 +602,7 @@ func shireiTouch(x, y C.double, phase C.int, osKey C.uintptr_t) {
 		return
 	}
 	ph := int(phase)
+	tSec := float64(ts)
 
 	switch ph {
 	case touchPhaseBegin:
@@ -598,11 +613,7 @@ func shireiTouch(x, y C.double, phase C.int, osKey C.uintptr_t) {
 		}
 		id := allocTouchId()
 		touchOSKey[slot] = key
-		shirei.GetInputState().Touches[slot] = shirei.TouchInfo{
-			Active: true,
-			Id:     id,
-			Pos:    pt,
-		}
+		shirei.RecordTouchBegin(slot, id, pt, tSec)
 		noteTouchBegan(id)
 
 		// Fling is non-idle but has no finger: a new contact cancels coast and
@@ -619,7 +630,7 @@ func shireiTouch(x, y C.double, phase C.int, osKey C.uintptr_t) {
 		if slot < 0 {
 			return
 		}
-		shirei.GetInputState().Touches[slot].Pos = pt
+		shirei.RecordTouchMove(slot, pt, tSec)
 		if key == synthOSKey {
 			synthFromPrimary(pt, touchPhaseMove)
 		}
@@ -630,13 +641,12 @@ func shireiTouch(x, y C.double, phase C.int, osKey C.uintptr_t) {
 		if slot < 0 {
 			return
 		}
-		id := shirei.GetInputState().Touches[slot].Id
-		shirei.GetInputState().Touches[slot] = shirei.TouchInfo{}
+		ended := shirei.RecordTouchEnd(slot, pt, tSec, ph == touchPhaseCancel)
 		touchOSKey[slot] = 0
-		noteTouchEnded(id)
+		noteTouchEnded(ended)
 
 		if key == synthOSKey {
-			if ph == touchPhaseCancel {
+			if ph == touchPhaseCancel || ended.Claimed {
 				synthFromPrimary(pt, touchPhaseCancel)
 			} else {
 				synthFromPrimary(pt, touchPhaseEnd)
@@ -832,6 +842,17 @@ func shireiProduceAndPresent(w, h C.double) {
 
 	// Preferred orientation: sticky Host field → OS interface-orientation lock.
 	C.ios_syncOrientation(C.int(shirei.GetHost().PreferredOrientation))
+
+	// Sync UIWindow safe-area backdrop & status-bar contrast with the root surface.
+	if len(out.Surfaces) > 0 && out.Surfaces[0].Color1[3] > 0.5 {
+		bg := out.Surfaces[0].Color1
+		r, g, b := shirei.FloatHSLToRGB(bg[0]/360, bg[1]/100, bg[2]/100)
+		darkStatus := 0
+		if 0.2126*r+0.7152*g+0.0722*b > 0.5 {
+			darkStatus = 1
+		}
+		C.ios_syncWindowBackdrop(C.double(r), C.double(g), C.double(b), C.int(darkStatus))
+	}
 
 	// After a gesture ends (scroll lift, tap release, cancel), park so hover
 	// does not stick. Do not park while a synthetic click is still held.

@@ -1,9 +1,8 @@
-// Command icons is a browsable gallery of shirei's bundled icon fonts:
-// every Microns (Sym*) and Typicons (Typ*) rune constant from the widgets
-// package, in a filterable virtualized grid. Type to narrow by name; click
-// an icon to inspect it enlarged in the footer, with its codepoint and a
-// usage snippet; copy the constant name from there (or double-click the
-// icon directly).
+// Command icons is a browsable gallery of shirei's bundled Lucide icon font:
+// every Ico* glyph constant from the widgets package, in a filterable
+// virtualized grid. Type to narrow by name; click an icon to inspect it
+// enlarged in the footer, with its codepoint and a usage snippet; copy the
+// constant name from there (or double-click the icon directly).
 //
 //go:generate go run gen.go
 package main
@@ -34,10 +33,7 @@ func (ic *NamedIcon) Family() string {
 	if ic.Sym.Font != "" {
 		return ic.Sym.Font
 	}
-	if strings.HasPrefix(ic.Name, "Sym") {
-		return "Microns"
-	}
-	return "Typicons"
+	return "lucide"
 }
 
 const (
@@ -107,7 +103,7 @@ func RootView() {
 func Header() {
 	Container(Attrs(Row, Expand, CrossMid, Gap(12), Pad2(10, 14), UseSurface(SurfaceToolbar)), func() {
 		Label("shirei icons", FontSize(16), FontWeight(WeightBold))
-		Label("the bundled Microns (Sym*) and Typicons (Typ*) sets", FontSize(11))
+		Label("the bundled Lucide (Ico*) icon set", FontSize(11), MutedText)
 	})
 }
 
@@ -116,7 +112,7 @@ func Toolbar(matchCount int) {
 		Label("Filter", FontSize(12))
 		TextInput(&filter) // auto-focuses on launch: just start typing
 		if filter != "" {
-			if CtrlButton(SymCancel, "", true) {
+			if CtrlButton(IcoX, "", true) {
 				filter = ""
 			}
 		}
@@ -177,7 +173,7 @@ func IconCell(ic *NamedIcon) {
 		if IsDoubleClicked() {
 			copyIconName(ic)
 		}
-		Icon(ic.Sym, FontSize(20))
+		Icon(ic.Sym, FontSize(16))
 		Label(ic.Name, FontSize(11))
 	})
 }
@@ -188,11 +184,11 @@ func Footer() {
 			Label("click an icon to inspect it", FontSize(11), FontStyle(StyleItalic))
 			return
 		}
-		Icon(selected.Sym, FontSize(26))
+		Icon(selected.Sym, FontSize(22))
 		Label(selected.Name, FontSize(13), FontWeight(WeightBold))
 		Label(selected.Family(), FontSize(11))
 		Label(fmt.Sprintf("U+%04X", selected.Sym.Rune), FontSize(11))
-		if CtrlButton(SymCopy, "Copy name", true) {
+		if CtrlButton(IcoCopy, "Copy name", true) {
 			copyIconName(selected)
 		}
 		if copied == selected {

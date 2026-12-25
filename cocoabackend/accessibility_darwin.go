@@ -67,6 +67,7 @@ func registerAccessClass() error {
 		{Cmd: sel("accessibilityHitTest:"), Fn: accessHitTest},
 		{Cmd: sel("accessibilityFocusedUIElement"), Fn: viewAccessFocused},
 		{Cmd: sel("isAccessibilityEnabled"), Fn: accessEnabled},
+		{Cmd: sel("isAccessibilitySelected"), Fn: accessIsSelected},
 		{Cmd: sel("isAccessibilityFocused"), Fn: accessIsFocused},
 		{Cmd: sel("setAccessibilityFocused:"), Fn: accessSetFocused},
 		{Cmd: sel("accessibilityValue"), Fn: accessValue},
@@ -107,7 +108,7 @@ func updateAccess(nodes []shirei.AccessNode) {
 			if old.Value != n.Value || old.Checked != n.Checked || old.Number != n.Number || old.Min != n.Min || old.Max != n.Max {
 				values = append(values, e.object)
 			}
-			if old.ParentID != n.ParentID || old.Role != n.Role || old.Label != n.Label || old.Bounds != n.Bounds || old.Disabled != n.Disabled || old.Description != n.Description || old.Protected != n.Protected || old.Actions != n.Actions {
+			if old.ParentID != n.ParentID || old.Role != n.Role || old.Label != n.Label || old.Bounds != n.Bounds || old.Disabled != n.Disabled || old.Selected != n.Selected || old.Description != n.Description || old.Protected != n.Protected || old.Actions != n.Actions {
 				layoutChanged = true
 			}
 		}
@@ -188,6 +189,10 @@ func accessRole(self objc.ID, _ objc.SEL) objc.ID {
 	switch e.node.Role {
 	case "button":
 		role = "AXButton"
+	case "link":
+		role = "AXLink"
+	case "combobox":
+		role = "AXPopUpButton"
 	case "checkbox", "switch":
 		role = "AXCheckBox"
 	case "radio":
@@ -212,6 +217,14 @@ func accessRole(self objc.ID, _ objc.SEL) objc.ID {
 		role = "AXMenu"
 	case "menuitem":
 		role = "AXMenuItem"
+	case "table", "grid":
+		role = "AXTable"
+	case "row", "treeitem":
+		role = "AXRow"
+	case "tree":
+		role = "AXOutline"
+	case "spinbutton":
+		role = "AXTextField"
 	}
 	return nsString(role)
 }
@@ -311,6 +324,10 @@ func accessHitTest(self objc.ID, _ objc.SEL, point nsPoint) objc.ID {
 func accessEnabled(self objc.ID, _ objc.SEL) bool {
 	e := accessByObject[self]
 	return e != nil && !e.node.Disabled
+}
+func accessIsSelected(self objc.ID, _ objc.SEL) bool {
+	e := accessByObject[self]
+	return e != nil && e.node.Selected
 }
 func accessIsFocused(self objc.ID, _ objc.SEL) bool {
 	w := accessWindowState(self)

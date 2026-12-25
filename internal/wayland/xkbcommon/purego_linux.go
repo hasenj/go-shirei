@@ -30,6 +30,7 @@ var xkb_compose_state_get_one_sym func(uintptr) uintptr
 var xkb_compose_state_get_status func(uintptr) uintptr
 var xkb_compose_state_get_utf8 func(uintptr, []byte, uint64) uint64
 var xkb_compose_state_new func(uintptr, uint32) uintptr
+var xkb_compose_state_reset func(uintptr)
 var xkb_compose_state_unref func(uintptr)
 var xkb_compose_table_new_from_locale func(uintptr, string, uint32) uintptr
 var xkb_compose_table_unref func(uintptr)
@@ -61,6 +62,9 @@ func init() {
 	purego.RegisterLibFunc(&xkb_compose_state_get_status, libxkbcommon, "xkb_compose_state_get_status")
 	purego.RegisterLibFunc(&xkb_compose_state_get_utf8, libxkbcommon, "xkb_compose_state_get_utf8")
 	purego.RegisterLibFunc(&xkb_compose_state_new, libxkbcommon, "xkb_compose_state_new")
+	if sym, err := purego.Dlsym(libxkbcommon, "xkb_compose_state_reset"); err == nil && sym != 0 {
+		purego.RegisterFunc(&xkb_compose_state_reset, sym)
+	}
 	purego.RegisterLibFunc(&xkb_compose_state_unref, libxkbcommon, "xkb_compose_state_unref")
 	purego.RegisterLibFunc(&xkb_compose_table_new_from_locale, libxkbcommon, "xkb_compose_table_new_from_locale")
 	purego.RegisterLibFunc(&xkb_compose_table_unref, libxkbcommon, "xkb_compose_table_unref")

@@ -311,9 +311,13 @@ func toastCard(t toastEntry, now time.Time) {
 	}
 
 	var dismissId ContainerId
+	cardAttrs := Attrs(NoClickThrough, FixWidth(w), Clip, Corners(10),
+		BackgroundVec(a.Background), AmendTextStyle(TextColorVec(a.BodyColor)), BoxShadow(14), NoAnimate)
+	if style.Border[3] > 0 {
+		cardAttrs = AttrsWith(cardAttrs, BorderWidth(1), BorderColorVec(style.Border))
+	}
 	// NoClickThrough: sit inside the ClickThrough corner host but accept hits.
-	cardId := ContainerWithKey(t.id, Attrs(NoClickThrough, FixWidth(w), Clip, Corners(8),
-		BackgroundVec(a.Background), AmendTextStyle(TextColorVec(a.BodyColor)), BoxShadow(12), NoAnimate), func() {
+	cardId := ContainerWithKey(t.id, cardAttrs, func() {
 		NextAccessRole("alert")
 		if a.Title != "" {
 			NextAccessValue(a.Title)
@@ -387,16 +391,27 @@ func toastCard(t toastEntry, now time.Time) {
 }
 
 func toastDismissButton(id ToastId, fg, hovered Vec4) ContainerId {
-	return ContainerWithKey(toastDismissKey(id), Attrs(FixSize(28, 28), Center, Corners(4)), func() {
+	return ContainerWithKey(toastDismissKey(id), Attrs(FixSize(28, 28), Center, Corners(6), Cursor(CursorPointer)), func() {
+		action, requested := ProcessAccessAction(AccessPress, false)
 		NextAccessRole("button")
 		AssignAccess()
-		if IsHovered() {
+		clicked := PressAction() || (requested && action.Kind == AccessPress)
+		if IsActive() {
+			pressed := hovered
+			if pressed[3] > 0 {
+				pressed[3] = min(1, max(0.28, pressed[3]*2))
+			} else {
+				pressed = fg
+				pressed[3] = 0.28
+			}
+			ModAttrs(BackgroundVec(pressed))
+		} else if IsHovered() {
 			ModAttrs(BackgroundVec(hovered))
 		}
-		if PressAction() {
+		if clicked {
 			DismissToast(id)
 		}
-		Icon(TypTimes, FontSize(12), TextColorVec(fg))
+		Icon(IcoX, FontSize(12), TextColorVec(fg))
 	})
 }
 

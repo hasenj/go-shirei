@@ -17,6 +17,7 @@ type AccessAttrs struct {
 	Name                   string // query name (no spaces); not the spoken label, not identity
 	Role                   string // button, checkbox, text, …
 	Checked                bool   // snapshot this frame
+	Selected               bool   // snapshot this frame (table row, list item, …)
 	Value                  string // snapshot this frame (text field, slider, …)
 	Label                  string // spoken name; independent of the drive query Name
 	Description            string
@@ -75,6 +76,10 @@ func NextAccessChecked(checked bool) {
 	ui.nextAccess.Checked = checked
 }
 
+func NextAccessSelected(selected bool) {
+	ui.nextAccess.Selected = selected
+}
+
 func NextAccessValue(value string) {
 	ui.nextAccess.Value = value
 }
@@ -82,7 +87,21 @@ func NextAccessValue(value string) {
 // NextAccessLabel sets the spoken label independently of the query name.
 func NextAccessLabel(label string) { ui.nextAccess.Label = label }
 
+// NextAccessLabelDefault sets the spoken label only if no pending NextAccessLabel is set.
+func NextAccessLabelDefault(label string) {
+	if ui.nextAccess.Label == "" {
+		ui.nextAccess.Label = label
+	}
+}
+
 func NextAccessDescription(description string) { ui.nextAccess.Description = description }
+
+// NextAccessDescriptionDefault sets the description only if no pending NextAccessDescription is set.
+func NextAccessDescriptionDefault(description string) {
+	if ui.nextAccess.Description == "" {
+		ui.nextAccess.Description = description
+	}
+}
 func NextAccessDisabled(disabled bool)         { ui.nextAccess.Disabled = disabled }
 func NextAccessProtected(protected bool)       { ui.nextAccess.Protected = protected }
 func NextAccessEditable(editable, multiline bool) {
@@ -104,6 +123,21 @@ func AssignAccess() {
 	ui.current.access = ui.nextAccess
 	ui.current.accessSet = true
 	ui.anyAccess = true
+	ui.nextAccess = AccessAttrs{}
+}
+
+// AssignAccessDefault stamps the pending AccessAttrs onto the current container
+// only if AssignAccess has not already been called on it this pass; otherwise
+// it clears any unused pending attrs. Widgets use this to provide default
+// semantics (e.g. table rows) while letting caller hooks override via AssignAccess.
+func AssignAccessDefault() {
+	if ui.current == nil || !ui.frameInProgress {
+		return
+	}
+	if !ui.current.accessSet {
+		AssignAccess()
+		return
+	}
 	ui.nextAccess = AccessAttrs{}
 }
 
@@ -182,9 +216,9 @@ func walkAccess(c *_Container, parentIdx, textOwner int, hidden bool) {
 		}
 		ui.access = append(ui.access, n)
 		switch a.Role {
-		case "button", "checkbox", "radio", "switch", "slider", "menuitem", "text", "statictext", "progressbar":
+		case "button", "checkbox", "radio", "switch", "slider", "menuitem", "text", "statictext", "progressbar", "combobox", "link", "treeitem", "spinbutton":
 			textOwner = -2
-			if a.Label == "" && !a.Protected && !a.Editable && a.Role != "slider" && a.Role != "progressbar" {
+			if a.Label == "" && !a.Protected && !a.Editable && a.Role != "slider" && a.Role != "progressbar" && a.Role != "spinbutton" && !(a.Role == "combobox" && a.Value != "") {
 				textOwner = idx
 			}
 		}
