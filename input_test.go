@@ -278,8 +278,15 @@ func TestMouseButtonIsolationAndCaptureSlots(t *testing.T) {
 // schedules a single delayed wakeup without spinning, cancels cleanly if a later
 // frame stops asking, and sets FrameRequested when the timer elapses.
 func TestRequestNextFrameAfterZeroSpinAndCancel(t *testing.T) {
-	ResetInputSession()
-	defer ResetInputSession()
+	// Run against an isolated UI so an async background system-font scan
+	// calling RequestNextFrame() on activeUI cannot flake the cancel check.
+	u := NewUI()
+	prev := ui
+	ui = u
+	defer func() {
+		cancelWakeTimer(u)
+		ui = prev
+	}()
 	ui.Host.WindowSize = Vec2{200, 100}
 
 	wantDelay := 25 * time.Millisecond
