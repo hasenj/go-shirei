@@ -2,6 +2,8 @@
 
 [![Go Reference](https://pkg.go.dev/badge/go.hasen.dev/shirei.svg)](https://pkg.go.dev/go.hasen.dev/shirei)
 [![Release](https://img.shields.io/github/v/release/hasenj/go-shirei?color=28459e)](https://github.com/hasenj/go-shirei/releases)
+[![Test](https://github.com/hasenj/go-shirei/actions/workflows/test.yml/badge.svg)](https://github.com/hasenj/go-shirei/actions/workflows/test.yml)
+[![codecov](https://codecov.io/gh/hasenj/go-shirei/graph/badge.svg)](https://app.codecov.io/gh/hasenj/go-shirei)
 [![Go 1.25+](https://img.shields.io/badge/Go-1.25%2B-00ADD8?logo=go&logoColor=white)](go.mod)
 [![License: zlib](https://img.shields.io/badge/license-zlib-green.svg)](COPYING)
 ![Platforms](https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux%20%C2%B7%20iOS%20%C2%B7%20Android%20%C2%B7%20Web-555)
