@@ -23,6 +23,11 @@ jobs:
         run: |
           go test -count=1 -skip '^TestSnapshot|^TestSoftRenderBorders$' -coverprofile=coverage.out . ./widgets ./layout_tests
           go tool cover -func=coverage.out | tail -n 1
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v5
+        with:
+          files: ./coverage.out
+          fail_ci_if_error: false
       - name: Cross-compile desktop & web targets (CGO_ENABLED=0)
         env:
           GOWORK: "off"
