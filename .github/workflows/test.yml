@@ -8,6 +8,9 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -27,6 +30,7 @@ jobs:
         uses: codecov/codecov-action@v5
         with:
           files: ./coverage.out
+          use_oidc: true
           fail_ci_if_error: false
       - name: Cross-compile desktop & web targets (CGO_ENABLED=0)
         env:
