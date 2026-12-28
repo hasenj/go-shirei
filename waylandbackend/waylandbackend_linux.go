@@ -160,7 +160,7 @@ func Run(fn shirei.FrameFn) {
 			if shirei.FrameRequested() {
 				w.dirty = true
 			}
-			if w.dirty && (w.hidden || (w.frameCb == nil && !w.waitConfigure)) {
+			if w.dirty && (w.hidden || (w.frameCb == nil && !w.waitConfigure) || w.unseen()) {
 				drawFrame()
 			}
 			restore()
@@ -587,6 +587,12 @@ func drawFrame() {
 		drawHiddenFrame()
 		return
 	}
+	if currentWindow.unseen() {
+		// Present what this frame changes once the compositor shows the window.
+		drawHiddenFrame()
+		currentWindow.frameCbAt, currentWindow.wantsFrame = time.Now(), true
+		return
+	}
 	applyToplevelSize(currentWindow)
 	if currentWindow.gpuOK {
 		slot = nextGPUBuffer()
@@ -655,7 +661,7 @@ func drawFrame() {
 		if currentWindow.wantsFrame || currentWindow.surfaceStateDirty {
 			if currentWindow.frameCb == nil {
 				if cb, err := currentWindow.surface.Frame(); err == nil {
-					currentWindow.frameCb = cb
+					currentWindow.frameCb, currentWindow.frameCbAt = cb, time.Now()
 					wlclient.CallbackAddListener(currentWindow.frameCb, currentWindow.handler)
 				}
 			}
@@ -711,7 +717,7 @@ func drawFrame() {
 	currentWindow.wantsFrame = out.NextFrameRequested
 	if currentWindow.wantsFrame && currentWindow.frameCb == nil {
 		if cb, err := currentWindow.surface.Frame(); err == nil {
-			currentWindow.frameCb = cb
+			currentWindow.frameCb, currentWindow.frameCbAt = cb, time.Now()
 			wlclient.CallbackAddListener(currentWindow.frameCb, currentWindow.handler)
 		}
 	}
