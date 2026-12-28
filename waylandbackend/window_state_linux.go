@@ -3,6 +3,8 @@
 package waylandbackend
 
 import (
+	"time"
+
 	"go.hasen.dev/shirei"
 	"go.hasen.dev/shirei/internal/atspi"
 	"go.hasen.dev/shirei/internal/wayland/layershell"
@@ -61,6 +63,7 @@ type windowState struct {
 	hasAck                                       bool
 	buffers                                      [2]wlBuffer
 	frameCb                                      *wl.Callback
+	frameCbAt                                    time.Time // when frameCb was requested, or last given up on
 	waitConfigure, wantsFrame, dirty             bool
 	softRenderer                                 shirei.SoftRenderer
 	havePresented                                bool

@@ -3,6 +3,8 @@
 package waylandbackend
 
 import (
+	"time"
+
 	"go.hasen.dev/shirei"
 	"go.hasen.dev/shirei/internal/wayland/wlclient"
 )
@@ -106,4 +108,16 @@ func drawHiddenFrame() {
 	}
 	w.wantsFrame = out.NextFrameRequested
 	w.dirty = w.wantsFrame
+}
+
+// unseenAfter is how long a compositor may take to answer a frame callback
+// before its window is taken for one that is not visible.
+const unseenAfter = 500 * time.Millisecond
+
+// unseen reports whether the compositor withholds frame callbacks, as it may
+// while a window is on another workspace, covered or minimized. Such a window
+// still has to run posted work, so it builds frames without presenting them, at
+// most one per unseenAfter.
+func (w *windowState) unseen() bool {
+	return w.frameCb != nil && !w.waitConfigure && time.Since(w.frameCbAt) >= unseenAfter
 }
